@@ -3,6 +3,7 @@ import collections
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import html
 import ipaddress
 import math
 import socket
@@ -20,7 +21,7 @@ import time
 from urllib.parse import urlencode, urlsplit, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from configure import UPLOADER_CONNECTIONS, private_write, write_relay_token
+from configure import UPLOADER_CONNECTIONS, emby_address, private_write, write_relay_token
 from integration import APIError, Client, connect_services, read_api_key, emby_defaults, activate_cloud_library
 from portal.metadata import metadata, resource_id
 from portal.playback import playback_records
@@ -169,6 +170,9 @@ class App:
     def __init__(self, state=Path("/state"), services=Path("/services"), origins=None):
         self.state, self.services = Path(state), Path(services)
         self.origins = origins or BASE
+        self.worker = os.environ.get("CINEMA_ROLE") == "worker"
+        if self.worker:
+            self.origins = {**self.origins, "emby": emby_address(os.environ.get("CINEMA_EMBY_URL", ""))}
         self.sessions, self.attempts = {}, {}
         self.login_total = collections.deque()
         self.pending_logins = 0
@@ -224,10 +228,11 @@ class App:
                 self.pending_logins -= 1
                 if session is not None:
                     self.sessions[sid] = session
-        try:
-            self.metadata_defaults(session, only_once=True)
-        except (ValueError, OSError):
-            pass  # The settings check exposes incomplete initialization without blocking login.
+        if not self.worker:
+            try:
+                self.metadata_defaults(session, only_once=True)
+            except (ValueError, OSError):
+                pass  # The settings check exposes incomplete initialization without blocking login.
         return sid, session
 
     def emby_session(self, username, password, now):
@@ -305,6 +310,8 @@ class App:
         return True
 
     def watch_session(self, session):
+        if self.worker:
+            raise ValueError("请直接登录服务器 A 的 Emby 观看。")
         info=self.client('emby').json('GET','/System/Info/Public')
         return {'server_id':info['Id'],'name':info.get('ServerName','私人影院'),
                 'user_id':session['user'],'token':session['token']}
@@ -478,16 +485,19 @@ class App:
         mounts = list(dict.fromkeys(cloud_mount(m) for m in ["/aliyun", *history, current, path]))
         ol, token = self.openlist(session, body)
         self.prepare_cloud_mount(ol, path, body.get("refresh_token", ""))
-        emby = self.client("emby")
-        emby.opener.addheaders = [("X-Emby-Token", session["token"])]
         with watch_lock(self.data / 'emby-defaults'):
-            activate_cloud_library(emby, path)
-            directory = self.state / "relay-token"
-            write_relay_token(directory, token)
-            private_write(directory / "cinema-mounts.json", json.dumps({"mounts": mounts}))
+            if not self.worker:
+                emby = self.client("emby")
+                emby.opener.addheaders = [("X-Emby-Token", session["token"])]
+                activate_cloud_library(emby, path)
+                directory = self.state / "relay-token"
+                write_relay_token(directory, token)
+                private_write(directory / "cinema-mounts.json", json.dumps({"mounts": mounts}))
             config.update(cloud_mount=path, cloud_mounts=mounts, openlist_url=self.origins["openlist"], openlist_token=token)
             private_write(self.state / "config.json", json.dumps(config))
-        return {"path": path, "provider": "AliyundriveOpen", "message": f"已启用 {path}，新归档和播放使用此挂载。"}
+        message = (f"已启用归档挂载 {path}。请确认服务器 A 的片库也索引同一云盘目录。" if self.worker
+                   else f"已启用 {path}，新归档和播放使用此挂载。")
+        return {"path": path, "provider": "AliyundriveOpen", "message": message}
 
     def configure(self, session, body):
         config = self.config()
@@ -505,7 +515,8 @@ class App:
         prowlarr_key = read_api_key(self.services / "prowlarr/config.xml")
         sonarr_key = read_api_key(self.services / "sonarr/config.xml")
         connect_services(token, username, password, prowlarr_key, sonarr_key, self.origins, mount_path=path)
-        write_relay_token(self.state / 'relay-token', token)
+        if not self.worker:
+            write_relay_token(self.state / 'relay-token', token)
         config.update(openlist_url=self.origins["openlist"], openlist_token=token, qb_url=self.origins["qb"],
                       qb_username=username, qb_password=password, sonarr_url=self.origins["sonarr"], sonarr_api_key=sonarr_key)
         private_write(self.state / "config.json", json.dumps(config))
@@ -533,6 +544,8 @@ class App:
         return {'items':[{**item,'title':names.get(item['item_id'],'媒体 #'+item['item_id'])} for item in items]}
 
     def metadata_defaults(self, session, only_once=False):
+        if self.worker:
+            raise ValueError("请在服务器 A 的 Emby 管理媒体库和刮削设置。")
         with watch_lock(self.data / 'emby-defaults'):
             marker = self.state / 'emby-defaults.applied'
             if only_once and marker.is_file():
@@ -1282,6 +1295,8 @@ class App:
 
     def task_action(self, session, body):
         action=body.get('action')
+        if self.worker and body.get('delete_all'):
+            raise ValueError("请在播放端核对片库后管理云端原件。下载上传端可删除任务和本地文件。")
         if (action not in {'pause','resume','cancel','delete','keep-remaining'} or type(body.get('delete_files',False)) is not bool
                 or type(body.get('delete_all',False)) is not bool
                 or type(body.get('preview',False)) is not bool
@@ -1517,9 +1532,19 @@ class App:
                 return not problems, ('追剧配置未完成：' + '、'.join(problems) + '。请自动配置，并在 Prowlarr 检查同步。' if problems else '追剧目录、下载器与站点同步已配置。')
             except (ValueError, OSError, KeyError, TypeError, AttributeError):
                 return False, 'Sonarr 或同步连接不可用，请检查服务并重新自动配置。'
+        def playback():
+            try:
+                info = client('emby').json('GET', '/System/Info/Public')
+                if isinstance(info, dict) and info.get('Id'):
+                    return True, '已连接服务器 A 的 Emby。'
+            except (OSError, ValueError):
+                pass
+            return False, '无法核实服务器 A 的 Emby，请检查地址和两台服务器之间的连接。'
         checks = {}
         with ThreadPoolExecutor(max_workers=4) as pool:
             futures = {name: pool.submit(work) for name, work in [('cloud', cloud), ('downloader', downloader), ('indexers', indexers), ('television', television)]}
+            if self.worker:
+                futures['playback'] = pool.submit(playback)
             for name, future in futures.items():
                 value = future.result()
                 checks[name] = {'complete': value[0], 'message': value[1]}
@@ -1531,8 +1556,9 @@ class App:
         except (ValueError, OSError):
             settings, valid = {'retention_days': 7}, False
         checks['retention'] = {'complete': valid, 'message': ('保留时间已设置。' if valid else '保留时间无效，请填写 0–3650 天并保存。')}
-        initialized = (self.state / 'emby-defaults.applied').is_file()
-        checks['metadata'] = {'complete': initialized, 'message': 'Emby 中文默认配置已初始化，后续可自行调整。' if initialized else 'Emby 默认配置未完成，请点击“应用推荐刮削设置”重试并查看原因。'}
+        if not self.worker:
+            initialized = (self.state / 'emby-defaults.applied').is_file()
+            checks['metadata'] = {'complete': initialized, 'message': 'Emby 中文默认配置已初始化，后续可自行调整。' if initialized else 'Emby 默认配置未完成，请点击“应用推荐刮削设置”重试并查看原因。'}
         checks['uploader'] = self.uploader_status(config)
         if not valid: settings = {'retention_days': 7}
         cleanup = {'pending': 0, 'done': 0, 'last': None}
@@ -1600,7 +1626,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "GET" and path in {"/", "/index.html", "/app.js", "/theme.js", "/paint.js", "/style.css"}:
                 name = "index.html" if path == "/" else path[1:]
                 mime = {"html": "text/html", "js": "text/javascript", "css": "text/css"}[name.split(".")[-1]]
-                return self.reply((STATIC / name).read_bytes(), mime=mime + "; charset=utf-8")
+                content = (STATIC / name).read_bytes()
+                if app.worker and name == "index.html":
+                    address = html.escape(app.origins["emby"], quote=True).encode()
+                    content = content.replace(b'data-playback-url=""', b'data-playback-url="' + address + b'"')
+                return self.reply(content, mime=mime + "; charset=utf-8")
             if not path.startswith("/api/"):
                 return self.reply({"error": "页面不存在。"}, 404)
             body = {}

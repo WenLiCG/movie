@@ -19,6 +19,35 @@ from portal.metadata import Titles, metadata
 
 
 class PortalTests(unittest.TestCase):
+    def test_worker_authenticates_on_a_and_manages_only_its_local_services(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict('os.environ', {
+                'CINEMA_ROLE': 'worker', 'CINEMA_EMBY_URL': 'https://play.example.com'}):
+            app = App(Path(temp))
+            self.assertEqual(app.client('emby').base, 'https://play.example.com')
+            self.assertEqual(app.client('openlist').base, 'http://openlist:5244/openlist')
+            with patch.object(app, 'emby_session', return_value={'expires': time.time() + 60}), \
+                    patch.object(app, 'metadata_defaults') as metadata_defaults:
+                app.login({'username': 'admin', 'password': 'private'})
+                metadata_defaults.assert_not_called()
+            with self.assertRaisesRegex(ValueError, '服务器 A'):
+                app.metadata_defaults({})
+            with self.assertRaisesRegex(ValueError, '播放端'):
+                app.task_action({}, {'action': 'delete', 'delete_all': True, 'delete_files': True})
+            with patch.object(app, 'openlist', return_value=(Mock(), 'test-key')), \
+                    patch.object(app, 'prepare_cloud_mount'), patch.object(app, 'client') as client:
+                result = app.cloud_mount({}, {'mount_path': '/remote'})
+                self.assertIn('服务器 A', result['message'])
+                client.assert_not_called()
+            self.assertEqual(app.config()['cloud_mount'], '/remote')
+            self.assertFalse((app.state / 'relay-token').exists())
+            with patch.object(app, 'client') as client, patch.object(app, 'qb', side_effect=ValueError):
+                client.return_value.json.return_value = {'Id': 'playback-server'}
+                self.assertTrue(app.status()['checks']['playback']['complete'])
+                client.return_value.json.side_effect = ValueError()
+                checks = app.status()['checks']
+                self.assertFalse(checks['playback']['complete'])
+                self.assertNotIn('metadata', checks)
+
     def test_chinese_names_require_matching_provider_ids(self):
         app = App()
         client = Mock()

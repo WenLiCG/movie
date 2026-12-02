@@ -20,6 +20,8 @@ Debian 12 测试 VPS 已部署应用版本 `5249d6f`。公网 Chrome 已验证�
 
 ## 新 VPS 部署
 
+**双机部署**使用同一个安装包。服务器 A 执行 `sudo bash cinema-all-in-one.sh --role playback`，只启动 Emby 和 OpenList。服务器 B 执行 `sudo bash cinema-all-in-one.sh --role worker`，负责搜索、追剧、下载、做种及上传。云盘授权、两机互通、片库扫描和验收步骤见[双机部署说明](docs/SPLIT.md)。省略角色时，全新安装默认使用单机模式。
+
 完整操作步骤见 **[新 VPS 部署说明](docs/NEW-VPS.md)**，包含 Windows 上传/隧道、首次账号、云盘向导、站点接线及 HTTPS。
 
 1. 准备 Debian 12/13 VPS 和自己的域名，放行 SSH、80/443 和 BT 56881/TCP+UDP。

@@ -9,12 +9,13 @@ MODE="${1:-install}"
 die() { printf '停止：%s\n' "$*" >&2; exit 1; }
 help() {
     cat <<'HELP'
-用法：sudo bash install.sh [install|setup|public|status|verify|stop|help]
-  install  检查 Debian/Docker，初始化并启动基础管理服务（默认）
-  setup    录入网盘与下载器凭据，自动接线，构建并启动播放和上传服务
-  public   检查账号和配置，显式开启 80/443 HTTPS 公网入口
+用法：sudo bash install.sh install [all|playback|worker]
+      sudo bash install.sh [setup|public|status|verify|stop|help]
+  install  新目录默认 all 单机部署；播放服务器选 playback，下载上传服务器选 worker
+  setup    为本机角色配置服务连接
+  public   检查账号和配置，开启单机部署的 80/443 HTTPS 公网入口
   status   查看本项目容器
-  verify   验收设置页七项接线，确认上传服务心跳持续更新
+  verify   检查本机角色对应的服务
   stop     停止本项目容器，保留配置和媒体
 HELP
 }
@@ -76,32 +77,62 @@ preflight() {
 }
 
 case "$MODE" in help|--help|-h) help; exit 0 ;; install|setup|public|status|verify|stop) ;; *) help; die "未知命令：$MODE" ;; esac
-[[ $# -le 1 ]] || die '参数过多。'
+[[ $# -le 1 || ($# -eq 2 && $MODE == install) ]] || die '只有 install 接受可选角色参数。'
+case "${2-all}" in all|playback|worker) ;; *) die '部署角色必须为 all、playback 或 worker。' ;; esac
 check_host
 if [[ $MODE != status && $MODE != verify ]]; then
     exec 9<.
     flock -n 9 || die '另一项部署操作正在进行，请在结束后重试。'
 fi
+role="${2-all}"
 if [[ $MODE == install ]]; then
     ensure_docker
-    if [[ ! -f .env ]]; then python3 configure.py; fi
-    [[ -f state/relay/config.yml ]] || die '配置不完整，请运行 python3 configure.py 检查。'
-    docker compose config --quiet
-    preflight openlist emby prowlarr sonarr qbittorrent portal
-    docker compose up -d --build openlist emby prowlarr sonarr qbittorrent portal uploader
-    date -u '+%Y-%m-%dT%H:%M:%SZ' > state/base-services-started
-    printf '\n基础服务已启动。按 README 建立 SSH 隧道，完成各应用账号初始化。域名就绪后可用 public 开启 HTTPS，再在网页完成云盘授权。\n云盘挂载后运行：\n  cd %q\n  sudo bash install.sh setup\n' "$ROOT"
 else
     command -v python3 >/dev/null 2>&1 || die '缺少 Python 3，请先运行 install。'
     command -v docker >/dev/null 2>&1 || die '缺少 Docker，请先运行 install。'
     [[ -f .env ]] || die '尚未初始化，请先运行 install。'
+fi
+if [[ -f .env ]]; then
+    role=$(python3 -c 'from pathlib import Path; from configure import deployment_role; print(deployment_role(Path.cwd()))')
+    [[ $# -lt 2 || $2 == "$role" ]] || die "此目录已配置为 $role；请用新目录安装其他角色。"
+fi
+case "$role" in
+    all) services=(openlist emby prowlarr sonarr qbittorrent portal uploader) ;;
+    playback) services=(openlist emby) ;;
+    worker) services=(openlist prowlarr sonarr qbittorrent portal uploader) ;;
+esac
+[[ $MODE != public || $role == all ]] || die 'public 仅用于单机部署；分机请按 README 配置访问入口。'
+if [[ $MODE == install ]]; then
+    if [[ ! -f .env ]]; then python3 configure.py --role "$role"; fi
+    [[ $role != all || -f state/relay/config.yml ]] || die '配置不完整，请运行 python3 configure.py 检查。'
+    docker compose config --quiet
+    preflight "${services[@]}"
+    docker compose up -d --build "${services[@]}"
+    if [[ $role == playback && -f state/openlist-runtime/scan-token ]]; then
+        bash scripts/playback-timer.sh enable
+    fi
+    date -u '+%Y-%m-%dT%H:%M:%SZ' > state/base-services-started
+    printf '\n%s 服务已启动。按 README 中该角色的说明连接管理页，完成账号初始化和云盘挂载后运行：\n  cd %q\n  sudo bash install.sh setup\n' "$role" "$ROOT"
+else
     preflight
     case "$MODE" in
         setup)
-            preflight relay uploader
-            python3 configure.py --connect
-            docker compose --profile connected build relay uploader
-            docker compose --profile connected up -d --no-build relay uploader
+            case "$role" in
+                playback)
+                    python3 scripts/playback_setup.py
+                    bash scripts/playback-timer.sh enable
+                    ;;
+                worker)
+                    python3 configure.py --role worker --connect
+                    docker compose up -d --build uploader
+                    ;;
+                all)
+                    preflight relay uploader
+                    python3 configure.py --connect
+                    docker compose --profile connected build relay uploader
+                    docker compose --profile connected up -d --no-build relay uploader
+                    ;;
+            esac
             ;;
         public)
             python3 configure.py --check-public
@@ -111,11 +142,21 @@ else
             ;;
         status)
             docker compose --profile '*' ps
-            printf '\n完成设置后，运行 sudo bash install.sh verify 验收接线与上传心跳。\n'
+            printf '\n本机角色为 %s。完成设置后，运行 sudo bash install.sh verify 验收。\n' "$role"
             ;;
         verify)
-            docker compose exec -T portal python -m portal.verify_setup || die '接线验收未通过，请查看上方结果并确认 portal 容器正在运行。'
+            if [[ $role == playback ]]; then
+                python3 scripts/playback_setup.py --verify
+                bash scripts/playback-timer.sh verify || die '请检查影院扫描定时器和最近一次扫描服务状态。'
+            else
+                docker compose exec -T portal python -m portal.verify_setup || die '接线验收未通过，请查看上方结果并确认 portal 容器正在运行。'
+            fi
             ;;
-        stop) docker compose --profile '*' stop ;;
+        stop)
+            if [[ $role == playback && -f state/openlist-runtime/scan-token ]]; then
+                bash scripts/playback-timer.sh disable
+            fi
+            docker compose --profile '*' stop
+            ;;
     esac
 fi

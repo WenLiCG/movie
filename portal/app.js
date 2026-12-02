@@ -55,6 +55,15 @@ function size(bytes) {
   }
   return `${Number(bytes.toFixed(1))} ${units[unit]}`;
 }
+const playbackServer = document.documentElement.dataset.playbackUrl;
+if (playbackServer) {
+  document.querySelectorAll('a[href="/"]').forEach(link => { link.href = playbackServer + '/'; });
+  document.querySelector('[data-view="playbacks"]').hidden = true;
+  $('metadata-defaults').closest('.setting-block').hidden = true;
+  document.querySelector('.delete-all-option').hidden = true;
+  $('emby-download-policy').hidden = true;
+  $('archive-mount-note').textContent = '新归档写入所选云盘。请在服务器 A 设置同一云盘目录的播放索引。';
+}
 if (['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) {
   const ports = {'/': [8095, '/'], '/search/': [9696, '/search/'], '/sonarr/': [8989, '/sonarr/'], '/qb/': [8080, '/'], '/openlist/': [5244, '/openlist/']};
   document.querySelectorAll('a[href]').forEach(a => { const target = ports[a.getAttribute('href')]; if (target) a.href = `${location.protocol}//${location.hostname}:${target[0]}${target[1]}`; });
@@ -543,12 +552,12 @@ async function loadStatus() {
   if (revision===mountRevision) setActiveMount(s.cloud_mount || '/aliyun');
   if (s.credentials.openlist !== openlistCredentialsNeeded) { $('openlist-credentials').open=s.credentials.openlist; openlistCredentialsNeeded=s.credentials.openlist; }
   if (s.credentials.qb !== qbCredentialsNeeded) { $('download-credentials').open=s.credentials.qb; qbCredentialsNeeded=s.credentials.qb; }
-  const names = {metadata:'Emby 刮削', uploader:'上传服务', cloud: '阿里云盘', downloader: '下载器', indexers: '搜索站点', television: '追剧连接', retention: '保留时间'};
+  const names = {metadata:'Emby 刮削', playback:'播放端 Emby', uploader:'上传服务', cloud: '阿里云盘', downloader: '下载器', indexers: '搜索站点', television: '追剧连接', retention: '保留时间'};
   const missing = Object.entries(s.checks).filter(([,v]) => !v.complete);
   missingConfigCount = missing.length;
   $('nav-warning').hidden = !missing.length; syncConfigWarning();
   $('config-warning-text').textContent = `有 ${missing.length} 项配置未完成或连接异常：${missing.map(([k]) => names[k]).join('、')}。点击设置处理。`;
-  document.querySelectorAll('[data-check]').forEach(el => { const check = s.checks[el.dataset.check]; el.classList.toggle('incomplete', !check.complete); el.classList.toggle('complete', check.complete); el.replaceChildren(); if (!check.complete) { const icon = $('nav-warning').cloneNode(true); icon.removeAttribute('id'); icon.hidden = false; el.append(icon); } el.append(node('span', check.message)); });
+  document.querySelectorAll('[data-check]').forEach(el => { const check = s.checks[el.dataset.check]; el.hidden = !check; if (!check) return; el.classList.toggle('incomplete', !check.complete); el.classList.toggle('complete', check.complete); el.replaceChildren(); if (!check.complete) { const icon = $('nav-warning').cloneNode(true); icon.removeAttribute('id'); icon.hidden = false; el.append(icon); } el.append(node('span', check.message)); });
   $('cleanup-state').textContent = `已清理 ${s.cleanup.done} 个任务，${(s.cleanup.pending||0)+(s.cleanup.deferred||0)} 个等待复核。无法确认云端文件或本地关联的任务会保留。` + ((s.cleanup.reasons||[]).length?' '+s.cleanup.reasons.join('；')+'。':'') + (s.cleanup.last ? ' 上次清理：' + new Date(s.cleanup.last * 1000).toLocaleString() : '');
 }
 $('config-warning').onclick = () => show('settings');
@@ -938,6 +947,7 @@ async function tasks() {
   } finally {tasksBusy=false;if(tasksAgain){tasksAgain=false;tasks().catch(()=>{});}}
 }
 $('watch').onclick=()=>{
+  if (playbackServer) { location.assign(playbackServer + '/'); return; }
   const address=['127.0.0.1','localhost','[::1]'].includes(location.hostname)?location.protocol+'//'+location.hostname+':8095':location.origin;
   const openDirect=()=>{location.href=address+'/';};
   const target=window.open('about:blank','_blank');

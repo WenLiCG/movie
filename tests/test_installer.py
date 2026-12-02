@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 import tarfile
@@ -36,6 +37,64 @@ def archive(name='install.sh', kind=tarfile.REGTYPE):
 
 
 class InstallerTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix', 'Linux Bash installer')
+    def test_split_install_setup_and_verify_follow_saved_role(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            (base / 'docker').write_text('#!/bin/sh\necho "docker $*" >> "$TRACE"\n')
+            (base / 'python3').write_text("""#!/bin/sh
+case "$*" in
+  *compose_preflight.py*|*--connect|*playback_setup.py*) echo "$*" >> "$TRACE" ;;
+  *) exec "$TEST_PYTHON" "$@" ;;
+esac
+""")
+            for name in ('docker', 'python3'):
+                (base / name).chmod(0o755)
+            for role, services in [('playback', 'openlist emby'),
+                                   ('worker', 'openlist prowlarr sonarr qbittorrent portal uploader')]:
+                with self.subTest(role=role):
+                    dest = base / role
+                    dest.mkdir()
+                    # Exercise the actual installer and configuration, without host provisioning.
+                    script = dest / 'install.sh'
+                    script.write_text((ROOT/'install.sh').read_text().replace('\ncheck_host\n', '\n'))
+                    config = (ROOT/'configure.py').read_text()
+                    (dest/'configure.py').write_text(config.replace('os.geteuid() != 1000', 'False'))
+                    (dest/'scripts').mkdir()
+                    (dest/'scripts/playback-timer.sh').write_text('echo "timer:$1" >> "$TRACE"\n')
+                    trace = dest / 'events'
+                    env = {**os.environ, 'PATH': str(base) + os.pathsep + os.environ['PATH'],
+                           'TRACE': str(trace), 'TEST_PYTHON': sys.executable}
+
+                    def run(*args, success=True):
+                        result = subprocess.run(['bash', script, *args], env=env, input='https://a.example.org\n',
+                                                text=True, capture_output=True, timeout=10)
+                        self.assertEqual(result.returncode == 0, success, (args, result.stderr))
+
+                    run('install', role)
+                    self.assertIn('COMPOSE_FILE=compose.' + role + '.yaml', (dest/'.env').read_text())
+                    run('setup')
+                    if role == 'playback':
+                        (dest/'state/openlist-runtime/scan-token').touch()
+                    run('stop')
+                    run('install')
+                    run('verify')
+                    run('public', success=False)
+                    run('install', 'all', success=False)
+                    events = trace.read_text().splitlines()
+                    starts = [s for s in events if s.startswith('docker compose up')]
+                    up = 'docker compose up -d --build '
+                    self.assertEqual(starts, [up + services] + ([up + 'uploader'] if role == 'worker' else []) + [up + services])
+                    timers = [s for s in events if s.startswith('timer:')]
+                    if role == 'playback':
+                        self.assertEqual(timers, ['timer:enable', 'timer:disable', 'timer:enable', 'timer:verify'])
+                        self.assertIn('scripts/playback_setup.py', events)
+                        self.assertIn('scripts/playback_setup.py --verify', events)
+                    else:
+                        self.assertFalse(timers)
+                        self.assertIn('configure.py --role worker --connect', events)
+                        self.assertIn('docker compose exec -T portal python -m portal.verify_setup', events)
+
     @unittest.skipUnless(os.name == 'nt', 'Windows SSH launcher')
     def test_windows_tunnel_prompts_and_rejects_command_or_option_injection(self):
         launcher = (ROOT / 'Open.cmd').read_text(encoding='utf-8')

@@ -15,13 +15,21 @@ TARGET="$(update_files check)"
 cd "$TARGET"
 exec 9<.
 flock -n 9 || { echo '另一项部署操作正在进行，请在结束后重试。' >&2; exit 1; }
+role="$(update_files role)"
+case "$role" in
+    all) apps=(portal uploader relay) ;;
+    worker) apps=(portal uploader) ;;
+    playback) apps=() ;;
+esac
+touched=("${apps[@]}" openlist)
+if [[ $role == playback ]]; then touched+=(emby); fi
 python3 "$SOURCE/scripts/compose_preflight.py"
 running="$(docker compose --profile '*' ps --status running --services)"
 RUNNING=()
 if [[ -n $running ]]; then mapfile -t RUNNING <<< "$running"; fi
 STAMP="$(date -u +%Y%m%dT%H%M%S%N)"
 declare -A OLD_IMAGES
-for service in portal uploader relay; do
+for service in "${apps[@]}"; do
     container="$(docker compose --profile '*' ps -aq "$service")"
     if [[ -n $container ]]; then
         OLD_IMAGES[$service]="$(docker inspect --format '{{.Config.Image}}' "$container")"
@@ -62,10 +70,13 @@ restore_on_error() {
     set +e
     echo '更新未完成，正在恢复旧源码和应用镜像。' >&2
     update_files restore "$BACKUP" || failed=1
+    if [[ $role == playback && -f state/openlist-runtime/scan-token ]]; then
+        bash scripts/playback-timer.sh refresh || failed=1
+    fi
     for service in "${!OLD_IMAGES[@]}"; do
         docker tag "cinema-update-backup:$service-$STAMP" "${OLD_IMAGES[$service]}" || failed=1
     done
-    for service in portal uploader relay openlist; do
+    for service in "${touched[@]}"; do
         if ! was_running "$service"; then docker compose --profile '*' stop "$service" || failed=1; fi
     done
     if ((${#RUNNING[@]})); then
@@ -81,9 +92,20 @@ restore_on_error() {
     exit "$status"
 }
 trap restore_on_error ERR
-docker compose --profile '*' stop portal uploader
+if [[ $role != playback ]]; then docker compose --profile '*' stop portal uploader; fi
 update_files apply "$BACKUP"
 docker compose --profile '*' config --quiet
+if [[ $role == playback ]]; then
+    if [[ -f state/openlist-runtime/scan-token ]]; then bash scripts/playback-timer.sh refresh; fi
+    for service in openlist emby; do
+        if was_running "$service"; then
+            docker compose up -d --no-build --no-deps --wait "$service"
+        fi
+    done
+    trap - ERR
+    echo '播放端源码与运行服务已更新。'
+    exit 0
+fi
 if [[ ! -s state/openlist-runtime/instance-id ]]; then
     python3 - <<'PY_UPLOADS'
 import contextlib, json, sqlite3
@@ -106,7 +128,7 @@ if config_path.is_file():
 PY_UPLOADS
     docker compose --profile connected up -d --no-deps openlist
 fi
-docker compose --profile connected up -d --build --force-recreate --no-deps portal uploader relay
+docker compose --profile connected up -d --build --force-recreate --no-deps "${apps[@]}"
 check_portal
 if was_running gateway; then
     docker compose --profile '*' run --rm -T --no-deps gateway caddy validate --config /etc/caddy/Caddyfile

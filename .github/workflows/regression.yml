@@ -46,6 +46,8 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/cinema"
           docker compose --profile '*' config --quiet
+          test "$(docker compose -f compose.playback.yaml --profile '*' config --services | sort | xargs)" = "emby openlist"
+          test "$(CINEMA_EMBY_URL=https://cinema.example.invalid docker compose -f compose.worker.yaml --profile '*' config --services | sort | xargs)" = "openlist portal prowlarr qbittorrent sonarr uploader"
           docker compose --profile connected build relay portal uploader
           python3 -c "from pathlib import Path; from configure import prepare; prepare(Path.cwd(), 'cinema.example.invalid')"
           sudo chown -R 1000:1000 state media

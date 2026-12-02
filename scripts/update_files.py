@@ -11,12 +11,21 @@ import sqlite3
 import tarfile
 import tempfile
 
-from configure import migrate_relay_token
+from configure import deployment_role, migrate_relay_token
 from scripts.build_all_in_one import package_path, source_files
 
 MANIFEST = '.cinema-source-files.json'
 ROLLBACK = '.cinema-rollback.json'
-RUNTIME = ('state/uploader', 'state/uploader/data', 'state/openlist-runtime', 'state/relay/lib/playback', 'state/relay-token')
+UPLOAD_RUNTIME = ('state/uploader', 'state/uploader/data', 'state/openlist-runtime')
+RUNTIME = {
+    'all': (*UPLOAD_RUNTIME, 'state/relay/lib/playback', 'state/relay-token'),
+    'worker': UPLOAD_RUNTIME,
+    'playback': ('state/openlist-runtime',),
+}
+
+
+def role_config(role):
+    return 'state/relay/config.yml' if role == 'all' else f'compose.{role}.yaml'
 
 
 def managed_file(root, name):
@@ -37,16 +46,19 @@ def roots(source, target):
     source = source.resolve(strict=True)
     if target == Path('/') or target.is_relative_to(source) or source.is_relative_to(target):
         raise ValueError('更新包和部署目录必须分开。')
-    for name in ('.env', 'compose.yaml', 'state/relay/config.yml'):
+    if (target/'.env').is_symlink() or not (target/'.env').is_file():
+        raise ValueError('找不到有效的影院部署配置。')
+    role = deployment_role(target)
+    for name in ('compose.yaml', role_config(role)):
         path = target/name
         if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)):
             raise ValueError('找不到有效的影院部署配置。')
-    for name in ('state', 'media', 'backups', *RUNTIME):
+    for name in ('state', 'media', 'backups', *RUNTIME[role]):
         path = target/name
         if any(p.is_symlink() for p in (path, *path.parents)) or path.exists() and not path.is_dir():
             raise ValueError(f'需要真实部署目录：{name}')
-    if not (target/'media').is_dir():
-        raise ValueError('缺少影院媒体目录。')
+    if not (target/'state').is_dir() or role != 'playback' and not (target/'media').is_dir():
+        raise ValueError('缺少影院状态或媒体目录。')
     return source, target
 
 
@@ -97,7 +109,7 @@ def snapshot(source, target):
                     with copy.open('rb') as data:
                         tar.addfile(member, data)
         with tarfile.open(temp) as tar:
-            required = {ROLLBACK, '.env', 'compose.yaml', 'state/relay/config.yml'}
+            required = {ROLLBACK, '.env', 'compose.yaml', role_config(deployment_role(target))}
             required.update(path.relative_to(target).as_posix() for path in databases)
             if not required <= set(tar.getnames()):
                 raise ValueError('备份校验失败。')
@@ -127,13 +139,15 @@ def apply(source, target, backup):
         elif name != MANIFEST:
             path.unlink(missing_ok=True)
     touched[MANIFEST].write_text(json.dumps(sorted(incoming)), encoding='utf-8')
-    for name in RUNTIME:
+    role = deployment_role(target)
+    for name in RUNTIME[role]:
         path = target/name
         path.mkdir(parents=True, exist_ok=True)
         if os.name == 'posix' and os.geteuid() == 0:
             os.chown(path, 1000, 1000)
         path.chmod(0o750)
-    migrate_relay_token(target)
+    if role == 'all':
+        migrate_relay_token(target)
 
 
 def restore(target, backup):
@@ -154,7 +168,7 @@ def restore(target, backup):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('step', choices=('check', 'snapshot', 'apply', 'restore'))
+    parser.add_argument('step', choices=('check', 'role', 'snapshot', 'apply', 'restore'))
     parser.add_argument('source', type=Path)
     parser.add_argument('target', type=Path)
     parser.add_argument('backup', type=Path, nargs='?')
@@ -164,6 +178,8 @@ if __name__ == '__main__':
         if argv.step == 'check':
             release_files(source, target)
             print(target)
+        elif argv.step == 'role':
+            print(deployment_role(target))
         elif argv.step == 'snapshot':
             print(snapshot(source, target))
         elif argv.step == 'apply':
