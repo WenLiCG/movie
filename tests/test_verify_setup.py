@@ -14,7 +14,7 @@ class VerifySetupTests(unittest.TestCase):
     def test_requires_two_fresh_heartbeats_and_all_portal_checks(self):
         for case in ('first startup', 'stalled', 'disk check failed', 'missing config', 'unconfigured indexer'):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
-                app = Mock(data=Path(temp))
+                app = Mock(data=Path(temp), worker=False)
                 app.config.return_value = {} if case == 'missing config' else dict.fromkeys(UPLOADER_CONNECTIONS, 'saved')
                 checks = {key: {'complete': True, 'message': '正常'} for key in
                           ('cloud', 'downloader', 'indexers', 'television', 'retention', 'metadata', 'uploader')}

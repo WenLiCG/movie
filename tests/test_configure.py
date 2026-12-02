@@ -49,7 +49,7 @@ class ConfigurationTests(unittest.TestCase):
             before = config_path.read_bytes()
             self.assertNotIn(b"__RELAY_SECRET__", before)
             self.assertNotIn(b"__RELAY_SECRET__", (root / ".env").read_bytes())
-            self.assertEqual((root / '.env').read_text(), 'MOVIE_DOMAIN=movie.example.com\n')
+            self.assertEqual((root / '.env').read_text(), 'CINEMA_ROLE=all\nMOVIE_DOMAIN=movie.example.com\n')
             with self.assertRaises(ValueError):
                 configure.prepare(root, "other.example.com")
             self.assertEqual(before, config_path.read_bytes())
@@ -75,6 +75,53 @@ class ConfigurationTests(unittest.TestCase):
                 configure.prepare(root, "movie.example.com")
             self.assertEqual(sentinel.read_bytes(), b"existing-data")
             self.assertFalse((root / ".env").exists())
+
+    def test_split_prepares_only_the_selected_host(self):
+        for role in ('playback', 'worker'):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                configure.prepare(root, role=role, emby_url='http://10.0.0.1:8096/')
+                self.assertEqual(configure.deployment_role(root), role)
+                env = (root / '.env').read_text()
+                self.assertIn(f'COMPOSE_FILE=compose.{role}.yaml\n', env)
+                self.assertEqual('CINEMA_EMBY_URL=http://10.0.0.1:8096\n' in env, role == 'worker')
+                self.assertEqual((root / 'state/emby').exists(), role == 'playback')
+                self.assertEqual((root / 'state/uploader/data').exists(), role == 'worker')
+                self.assertFalse((root / 'state/relay').exists())
+                self.assertTrue((root / 'state/openlist').is_dir())
+
+    def test_legacy_invalid_and_duplicate_roles(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / '.env'
+            path.write_text('MOVIE_DOMAIN=movie.example.com\n')
+            self.assertEqual(configure.deployment_role(root), 'all')
+            for value in ('CINEMA_ROLE=other', 'CINEMA_ROLE=worker\nCINEMA_ROLE=playback'):
+                path.write_text(value)
+                with self.assertRaises(ValueError):
+                    configure.deployment_role(root)
+
+    def test_emby_address_rejects_unsafe_credential_destinations(self):
+        for good in ('https://emby.example.com/cinema/', 'http://[fd00::1]:8096', 'http://100.64.1.1:8096'):
+            self.assertEqual(configure.emby_address(good), good.rstrip('/'))
+        for bad in ('http://8.8.8.8', 'http://public.example.com', 'https://user:pw@host',
+                    'https://host/?pw=test', 'https://host/#token', 'https://host/\nX=y',
+                    'https://[fd00::1]evil', 'https://host:99999', 'https://host/$SECRET'):
+            with self.subTest(url=bad), self.assertRaises(ValueError):
+                configure.emby_address(bad)
+
+    def test_cli_worker_setup_wires_local_openlist_without_relay(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            configure.prepare(root, role='worker', emby_url='https://emby.example.com')
+            with patch('builtins.print'), patch('builtins.input', return_value='admin'), \
+                    patch.object(configure.getpass, 'getpass', side_effect=['token', 'password']), \
+                    patch('integration.read_api_key', return_value='k' * 32), patch('integration.connect_services') as setup:
+                configure.connect(root)
+            setup.assert_called_once_with('token', 'admin', 'password', 'k' * 32, 'k' * 32, mount_path='/aliyun')
+            config = json.loads((root / 'state/uploader/config.json').read_text())
+            self.assertEqual(config['openlist_url'], 'http://openlist:5244/openlist')
+            self.assertFalse((root / 'state/relay-token').exists())
 
     def test_public_requires_authentication_and_completed_emby_setup(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,6 +1,7 @@
 """Prepare a fresh Debian deployment. Uses only Python's standard library."""
 import argparse
 import getpass
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import re
 import secrets
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 UPLOADER_CONNECTIONS = {
@@ -15,15 +17,20 @@ UPLOADER_CONNECTIONS = {
     "qb_url": "qBittorrent", "qb_username": "qBittorrent", "qb_password": "qBittorrent",
     "sonarr_url": "Sonarr", "sonarr_api_key": "Sonarr",
 }
-DIRECTORIES = (
-    "state", "state/library", "state/library/aliyun",
-    "state/relay", "state/relay-token", "state/caddy", "media", "media/downloads",
-    "state/emby", "state/openlist", "state/openlist-runtime", "state/prowlarr", "state/sonarr",
+ROLES = ("all", "playback", "worker")
+COMMON_DIRECTORIES = ("state", "state/openlist", "state/openlist-runtime")
+PLAYBACK_DIRECTORIES = ("state/emby", "state/library", "state/library/aliyun",
+                        "state/library/aliyun/Movies", "state/library/aliyun/TV")
+WORKER_DIRECTORIES = (
+    "media", "media/downloads", "state/prowlarr", "state/sonarr",
     "state/uploader", "state/uploader/data",
-    "state/qbittorrent", "state/relay/lib", "state/relay/lib/playback", "state/caddy/data", "state/caddy/config",
-    "state/library/aliyun/Movies", "state/library/aliyun/TV",
+    "state/qbittorrent",
     "media/downloads/movies", "media/downloads/tv", "media/downloads/tv-manual", "media/incomplete",
     "media/library", "media/library/tv",
+)
+DIRECTORIES = COMMON_DIRECTORIES + PLAYBACK_DIRECTORIES + WORKER_DIRECTORIES + (
+    "state/relay", "state/relay/lib", "state/relay/lib/playback", "state/relay-token",
+    "state/caddy", "state/caddy/data", "state/caddy/config",
 )
 
 
@@ -38,30 +45,73 @@ def domain(value):
     return value
 
 
-def prepare(root, movie):
-    movie = domain(movie)
-    targets = [root / ".env", root / "state/relay/config.yml"]
-    if any(p.exists() for p in targets):
+def deployment_role(root):
+    path = root / ".env"
+    if not path.exists():
+        return "all"
+    roles = re.findall(r"^\s*(?:export\s+)?CINEMA_ROLE\s*=([^\r\n]*)", path.read_text(encoding="utf-8"), re.MULTILINE)
+    if not roles:
+        return "all"
+    role = roles[0].strip()
+    if len(roles) != 1 or role not in ROLES:
+        raise ValueError(".env 中的 CINEMA_ROLE 必须是唯一的 all、playback 或 worker。")
+    return role
+
+
+def emby_address(value):
+    message = "请输入 A 的 Emby HTTPS 地址，或使用私网 IP 的 HTTP 地址，不含凭据、查询或片段。"
+    if not re.fullmatch(r"https?://(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d+)?(?:/[a-zA-Z0-9._/-]*)?", value):
+        raise ValueError(message)
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        raise ValueError(message) from None
+    if port == 0 or any(p in (".", "..") for p in parsed.path.split("/")):
+        raise ValueError(message)
+    if parsed.scheme == "http":
+        try:
+            address = ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            raise ValueError(message) from None
+        private = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")
+        if not any(address in ipaddress.ip_network(network) for network in private):
+            raise ValueError(message)
+    return value.rstrip("/")
+
+
+def prepare(root, movie="", role="all", emby_url=""):
+    if role not in ROLES:
+        raise ValueError("未知部署角色。")
+    env = f"CINEMA_ROLE={role}\n"
+    if role == "all":
+        env += f"MOVIE_DOMAIN={domain(movie)}\n"
+        directories = DIRECTORIES
+    else:
+        env += f"COMPOSE_FILE=compose.{role}.yaml\n"
+        directories = COMMON_DIRECTORIES + (PLAYBACK_DIRECTORIES if role == "playback" else WORKER_DIRECTORIES)
+        if role == "worker":
+            env += f"CINEMA_EMBY_URL={emby_address(emby_url)}\n"
+    if (root / ".env").exists():
         raise ValueError("已有配置：为避免覆盖，停止初始化。修改现有文件即可。")
     # Fail before touching an existing install, even if its config was moved.
     if any((root / name).exists() for name in ("state", "media")):
         raise ValueError("发现已有 state/media 目录，请使用新的部署目录。")
-    for name in DIRECTORIES:
+    for name in directories:
         p = root / name
         p.mkdir(parents=True, exist_ok=True)
         if os.name == "posix":
             p.chmod(0o750)
             if os.geteuid() == 0:
                 os.chown(p, 1000, 1000)
-    config = (root / "relay/config.example.yml").read_text(encoding="utf-8")
-    config = config.replace("__RELAY_SECRET__", secrets.token_urlsafe(32))
-    targets[0].write_text(f"MOVIE_DOMAIN={movie}\n", encoding="utf-8")
-    targets[1].write_text(config, encoding="utf-8")
+    if role == "all":
+        config = (root / "relay/config.example.yml").read_text(encoding="utf-8")
+        config = config.replace("__RELAY_SECRET__", secrets.token_urlsafe(32))
+        private_write(root / "state/relay/config.yml", config)
+    path = root / ".env"
+    path.write_text(env, encoding="utf-8")
     if os.name == "posix":
-        for p in targets:
-            p.chmod(0o600)
-        if os.geteuid() == 0:
-            os.chown(targets[1], 1000, 1000)
+        path.chmod(0o600)
 
 
 def set_token(root, token):
@@ -125,6 +175,9 @@ def migrate_relay_token(root):
 def connect(root):
     from archive import cloud_mount
     from integration import connect_services, read_api_key
+    role = deployment_role(root)
+    if role == "playback":
+        raise ValueError("播放端无需配置下载器，请在服务器 B 运行 setup。")
     existing_path = root / "state/uploader/config.json"
     existing = json.loads(existing_path.read_text(encoding="utf-8")) if existing_path.exists() else {}
     mount = cloud_mount(existing.get('cloud_mount', '/aliyun'))
@@ -142,13 +195,14 @@ def connect(root):
     prowlarr_key = read_api_key(root / "state/prowlarr/config.xml")
     sonarr_key = read_api_key(root / "state/sonarr/config.xml")
     connect_services(token, username, password, prowlarr_key, sonarr_key, mount_path=mount)
-    config_path = root / "state/relay/config.yml"
-    config = config_path.read_text(encoding="utf-8")
-    if len(re.findall(r'^  token: .*$', config, re.MULTILINE)) != 1:
-        raise ValueError("relay 配置中的 Token 行不唯一，请检查后再运行 setup。")
-    config = re.sub(r'^  token: .*$', lambda _: "  token: " + json.dumps(token), config, flags=re.MULTILINE)
-    private_write(config_path, config)
-    write_relay_token(root / 'state/relay-token', token)
+    if role == "all":
+        config_path = root / "state/relay/config.yml"
+        config = config_path.read_text(encoding="utf-8")
+        if len(re.findall(r'^  token: .*$', config, re.MULTILINE)) != 1:
+            raise ValueError("relay 配置中的 Token 行不唯一，请检查后再运行 setup。")
+        config = re.sub(r'^  token: .*$', lambda _: "  token: " + json.dumps(token), config, flags=re.MULTILINE)
+        private_write(config_path, config)
+        write_relay_token(root / 'state/relay-token', token)
     private_write(existing_path, json.dumps({
         **existing,
         "openlist_url": "http://openlist:5244/openlist", "openlist_token": token,
@@ -194,6 +248,7 @@ def check_public(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--role", choices=ROLES, help="初始化的部署角色，默认 all")
     parser.add_argument("--token", action="store_true", help="隐藏输入 OpenList Token")
     parser.add_argument("--connect", action="store_true", help="连接已初始化的应用并配置上传")
     parser.add_argument("--check-public", action="store_true", help="开启公网前检查初始化及搜索认证")
@@ -201,6 +256,11 @@ def main():
     args = parser.parse_args()
     if os.name != "posix" or (os.geteuid() != 0 and os.geteuid() != 1000):
         raise ValueError("请在 Debian 上以 root 或 UID 1000 运行；此程序不会修改系统用户。")
+    role = deployment_role(ROOT) if (ROOT / ".env").exists() else (args.role or "all")
+    if args.role and args.role != role:
+        raise ValueError("角色与已有部署不一致。")
+    if role != "all" and (args.token or args.check_public or args.migrate_relay_token):
+        raise ValueError("此操作仅适用于单机部署。")
     if args.check_public:
         check_public(ROOT)
     elif args.migrate_relay_token:
@@ -211,8 +271,10 @@ def main():
         set_token(ROOT, getpass.getpass("OpenList Token（不回显）: ").strip())
         print("已写入 Token。重启或启动 relay 生效。")
     else:
-        prepare(ROOT, input("影院域名（如 movie.example.com，所有应用共用）: "))
-        print("配置完成。基础管理服务启动后，按 README 完成首次授权和 setup。")
+        movie = input("影院域名（如 movie.example.com，所有应用共用）: ") if role == "all" else ""
+        address = input("服务器 A 的 Emby 地址（如 http://10.0.0.1:8096 或 https://emby.example.com）: ").strip() if role == "worker" else ""
+        prepare(ROOT, movie, role, address)
+        print("配置完成。按 README 中对应部署角色的说明完成初始化。")
 
 
 if __name__ == "__main__":

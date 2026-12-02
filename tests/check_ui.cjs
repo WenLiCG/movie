@@ -177,6 +177,25 @@ const {chromium} = require('playwright');
     assert.equal(await blocked.locator('html').getAttribute('data-cinema-theme'),'light');
     await blocked.locator('#theme-select').selectOption('dark');
     assert.equal(await blocked.locator('html').getAttribute('data-cinema-theme'),'dark');
+    const worker = await context.newPage(), playback = 'https://play.example.invalid';
+    await worker.route(origin+'/discover/', async route => {
+      const response = await route.fetch();
+      await route.fulfill({response, body:(await response.text()).replace('data-playback-url=""', 'data-playback-url="'+playback+'"')});
+    });
+    const {metadata, ...workerChecks} = checks;
+    await worker.route('**/api/status', route => route.fulfill({json:{
+      ...sample.status, checks:{...workerChecks, playback:{complete:true, message:'已连接服务器 A 的 Emby。'}}
+    }}));
+    await worker.goto(origin+'/discover/');
+    await worker.locator('nav [data-view=settings]').click();
+    await worker.locator('[data-check=playback]').waitFor();
+    assert(await worker.locator('[data-view=playbacks]').isHidden());
+    assert(await worker.locator('#metadata-defaults').isHidden());
+    assert(await worker.locator('.delete-all-option').evaluate(el => el.hidden));
+    assert.equal(await worker.locator('.brand').getAttribute('href'), playback+'/');
+    await worker.route(playback+'/**', route => route.fulfill({body:'Playback'}));
+    await worker.locator('#watch').click();
+    assert.equal(worker.url(), playback+'/');
     assert.deepEqual(errors,[]);
     console.log('UI check passed: five views at 320–1440px, scoped delete-all confirmation/payload, recommendations, grouped versions, SVGs, escaping, theme persistence/Emby sync, blocked storage and contrast.');
   } finally {if(browser)await browser.close();await new Promise(resolve=>server.close(resolve));}

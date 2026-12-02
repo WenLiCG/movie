@@ -10,7 +10,8 @@ import tarfile
 import textwrap
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ('install.sh', 'compose.yaml', 'configure.py', 'integration.py', 'archive.py', 'README.md', 'SOURCES.md', 'DESIGN.md', 'Open.cmd', '.dockerignore')
+FILES = ('install.sh', 'compose.yaml', 'compose.services.yaml', 'compose.playback.yaml', 'compose.worker.yaml',
+         'configure.py', 'integration.py', 'archive.py', 'README.md', 'SOURCES.md', 'DESIGN.md', 'Open.cmd', '.dockerignore')
 DIRECTORIES = ('gateway', 'relay', 'uploader', 'portal', 'docs', 'scripts', 'tests')
 SUFFIXES = {'.py', '.md', '.yml', '.yaml', '.js', '.cjs', '.css', '.html', '.sh', '.patch', '.txt', '.go'}
 EXCLUDED = {'state', 'media', '.env', '.upstream', '.tools', '.git', 'dist', '__pycache__'}
@@ -20,7 +21,7 @@ FIXTURES = {'tests/fixtures/emby-4.10.2-default-options-movies.json',
 
 def package_path(path):
     name = path.as_posix()
-    if name in FILES:
+    if name in FILES or name in {'scripts/cinema-playback-scan@.service', 'scripts/cinema-playback-scan@.timer'}:
         return True
     return (len(path.parts) > 1 and path.parts[0] in DIRECTORIES
             and not any(part in EXCLUDED or part.startswith('.') or ':' in part or '\\' in part for part in path.parts)
@@ -133,10 +134,12 @@ def build(root, destination):
 set -Eeuo pipefail
 umask 077
 DEST=/opt/cinema
+ROLE=()
 while (($#)); do
     case "$1" in
         --dir) [[ $# -ge 2 ]] || { echo '缺少 --dir 路径' >&2; exit 1; }; DEST=$2; shift 2 ;;
-        --help|-h) echo '用法：sudo bash cinema-all-in-one.sh [--dir /opt/cinema]'; exit 0 ;;
+        --role) [[ $# -ge 2 && $2 =~ ^(all|playback|worker)$ ]] || { echo '角色须为 all、playback 或 worker。' >&2; exit 1; }; ROLE=("$2"); shift 2 ;;
+        --help|-h) echo '用法：sudo bash cinema-all-in-one.sh [--dir /opt/cinema] [--role all|playback|worker]'; exit 0 ;;
         *) echo "未知参数：$1" >&2; exit 1 ;;
     esac
 done
@@ -161,7 +164,7 @@ try:
 except (ValueError, OSError, KeyError, IndexError) as error:
     raise SystemExit("停止：" + str(error))
 PY_EXTRACT
-exec bash "$DEST/install.sh" install
+exec bash "$DEST/install.sh" install "${{ROLE[@]}}"
 exit 0
 __CINEMA_PAYLOAD__
 '''
