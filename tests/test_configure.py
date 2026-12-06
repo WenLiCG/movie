@@ -45,6 +45,8 @@ class ConfigurationTests(unittest.TestCase):
             (root / "relay/config.example.yml").write_text(
                 (PROJECT / "relay/config.example.yml").read_text(encoding="utf-8"), encoding="utf-8")
             configure.prepare(root, "movie.example.com")
+            self.assertTrue((root / '.cinema-web-setup').is_file())
+            self.assertFalse((root / '.cinema-owner-pending').exists())
             config_path = root / "state/relay/config.yml"
             before = config_path.read_bytes()
             self.assertNotIn(b"__RELAY_SECRET__", before)
@@ -75,6 +77,16 @@ class ConfigurationTests(unittest.TestCase):
                 configure.prepare(root, "movie.example.com")
             self.assertEqual(sentinel.read_bytes(), b"existing-data")
             self.assertFalse((root / ".env").exists())
+
+    def test_legacy_incomplete_install_never_enables_web_claim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = root / '.cinema-owner-pending'
+            old.write_text('["legacy-admin","old-password"]')
+            with self.assertRaises(ValueError):
+                configure.prepare(root, "movie.example.com")
+            self.assertFalse((root / '.cinema-web-setup').exists())
+            self.assertEqual(old.read_text(), '["legacy-admin","old-password"]')
 
     def test_split_prepares_only_the_selected_host(self):
         for role in ('playback', 'worker'):

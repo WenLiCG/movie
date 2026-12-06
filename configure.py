@@ -95,7 +95,7 @@ def prepare(root, movie="", role="all", emby_url=""):
     if (root / ".env").exists():
         raise ValueError("已有配置：为避免覆盖，停止初始化。修改现有文件即可。")
     # Fail before touching an existing install, even if its config was moved.
-    if any((root / name).exists() for name in ("state", "media")):
+    if any((root / name).exists() for name in ("state", "media", ".cinema-owner-pending", ".cinema-web-setup")):
         raise ValueError("发现已有 state/media 目录，请使用新的部署目录。")
     for name in directories:
         p = root / name
@@ -108,6 +108,8 @@ def prepare(root, movie="", role="all", emby_url=""):
         config = (root / "relay/config.example.yml").read_text(encoding="utf-8")
         config = config.replace("__RELAY_SECRET__", secrets.token_urlsafe(32))
         private_write(root / "state/relay/config.yml", config)
+        # Only a fresh directory gets the local bootstrap marker. Reinstalls never claim older deployments.
+        (root / ".cinema-web-setup").touch(mode=0o600, exist_ok=False)
     path = root / ".env"
     path.write_text(env, encoding="utf-8")
     if os.name == "posix":
@@ -212,7 +214,7 @@ def connect(root):
     print("下载器、分类、追剧连接和上传配置已保存。PT 凭据仍在 Prowlarr 中添加。")
 
 
-def check_public(root):
+def check_public(root, username=None, password=None):
     import xml.etree.ElementTree as ET
     from integration import Client, read_api_key, verify_emby_accounts
     for name, port, prefix, api in (("prowlarr", 9696, "search", "v1"), ("sonarr", 8989, "sonarr", "v3")):
@@ -241,8 +243,9 @@ def check_public(root):
     if (emby.findtext("IsStartupWizardCompleted") or "").lower() != "true":
         raise ValueError("请先完成 Emby 首次设置及管理员密码配置。")
     print("为确认隐藏账号也没有免密入口，临时登录 Emby 检查用户；不会保存本次密码和会话。")
-    username = input("Emby 管理员用户名 [admin]: ").strip() or "admin"
-    verify_emby_accounts(username, getpass.getpass("Emby 管理员密码（不回显）: "))
+    if username is None:
+        username = input("Emby 管理员用户名 [admin]: ").strip() or "admin"
+    verify_emby_accounts(username, password if password is not None else getpass.getpass("Emby 管理员密码（不回显）: "))
     print("初始化和搜索认证检查通过。公网开启不代表真实播放验收通过。")
 
 

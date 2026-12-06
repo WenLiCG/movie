@@ -9,7 +9,7 @@ const {chromium} = require('playwright');
 (async () => {
   const checks = Object.fromEntries(['cloud','downloader','indexers','television','retention','uploader','metadata'].map(k => [k,{complete:k !== 'cloud',message:k === 'cloud' ? '尚未连接，请完成设置。' : '配置正常。'}]));
   const sample = {
-    session:{csrf:'synthetic-csrf'},
+    session:{csrf:'synthetic-csrf',username:'demo'},
     status:{settings:{retention_days:7},credentials:{openlist:true,qb:true},checks,cleanup:{done:0,pending:0}},
     metrics:{disk:{used:18*1024**3,total:60*1024**3},memory:{used:1024**3,total:4*1024**3},cpu:8.4},
     recommendations:{items:[{title:'<img src=x onerror=alert(1)> 热门电影',query:'示例电影',release:'完整资源名.2026.1080p',kind:'movie',site:'HDSky',seeders:200},{title:'主角',query:'The Lead',release:'The.Lead.S01.2026.1080p',kind:'tv',site:'SpringSunday',seeders:150}]},
@@ -171,6 +171,127 @@ const {chromium} = require('playwright');
         assert(ratio>=minimum,`${theme} ${foreground}/${background}: ${ratio.toFixed(2)}`);
       }
     }
+    const first=await context.newPage();
+    let firstPending=true, claimError=403, claims=0, applied=false;
+    const setupCode='fixture-one-time-setup-code', claimPassword='fixture-new-admin-password';
+    const authRoutes=[];
+    first.on('request',r=>authRoutes.push(r.url().split('#')[0]));
+    await first.route('**/discover/api/first-run', async route=>{
+      if (route.request().method()==='GET') return route.fulfill({json:{pending:firstPending}});
+      const input=route.request().postDataJSON();claims++;
+      if (claimError) return route.fulfill({status:claimError,json:{error:'fixture'}});
+      assert.deepEqual(input,{token:setupCode,username:'owner',password:claimPassword});
+      firstPending=false;applied=true;
+      return route.fulfill({json:{csrf:'fresh-fixture-csrf',username:'owner'}});
+    });
+    await first.route('**/discover/api/session', route=>route.fulfill(applied
+      ? {json:{csrf:'fresh-fixture-csrf',username:'owner'}} : {status:401,json:{error:'登录后继续'}}));
+    await first.route('**/discover/api/onboarding', route=>route.fulfill({json:{account:true,cloud:false,indexer:false}}));
+    await first.goto(origin+'/discover/');
+    await first.locator('#first-run-code').waitFor();
+    await first.locator('#first-run-code').fill('incorrect-fixture-code');
+    await first.locator('#first-run-username').fill('owner');
+    await first.locator('#first-run-password').fill(claimPassword);
+    await first.locator('#first-run-confirm').fill('mismatch');
+    await first.locator('#first-run-submit').click();
+    await first.getByText('两次输入的密码不同，请重新确认。').waitFor();
+    assert.equal(claims,0);
+    await first.locator('#first-run-confirm').fill(claimPassword);
+    await first.locator('#first-run-submit').click();
+    await first.locator('#login-form').waitFor();
+    await first.locator('#first-run-retry').click(); await first.locator('#first-run-code').waitFor();
+    await first.goto(origin+'/discover/#setup='+setupCode);
+    await first.waitForFunction(()=>location.hash==='' && document.getElementById('first-run-code').disabled);
+    await first.locator('#first-run-username').waitFor();
+    assert.equal(new URL(first.url()).hash,'');
+    assert(await first.locator('#first-run-code').isDisabled());
+    for(const width of [1440,390,320]){
+      await first.setViewportSize({width,height:850});
+      assert(await first.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'first-run overflow at '+width);
+    }
+    await first.locator('#first-run-username').fill('owner');
+    await first.locator('#first-run-password').fill(claimPassword);
+    await first.locator('#first-run-confirm').fill(claimPassword);
+    claimError=503;
+    await first.locator('#first-run-submit').click();
+    await first.getByText(/暂时无法确认创建结果/).waitFor();
+    claimError=0;
+    await first.locator('#first-run-submit').click();
+    await first.locator('#setup-cloud').waitFor();
+    assert.equal(await first.locator('#first-run-password').inputValue(),'');
+    assert(!authRoutes.some(url=>url.includes(setupCode)||url.includes(claimPassword)));
+    assert(!await first.evaluate(([code,pw])=>[...Object.values(localStorage),...Object.values(sessionStorage),document.cookie,document.body.innerText].some(x=>x.includes(code)||x.includes(pw)),[setupCode,claimPassword]));
+    applied=false;
+    await first.goto('about:blank');
+    await first.goto(origin+'/discover/#setup='+setupCode);
+    await first.locator('#login-form').waitFor();
+    assert(await first.locator('#first-run').isHidden());
+    assert.equal(new URL(first.url()).hash,'');
+    firstPending=true; claimError=409;
+    await first.goto('about:blank'); await first.goto(origin+'/discover/#setup='+setupCode);
+    await first.locator('#first-run-username').fill('owner');
+    await first.locator('#first-run-password').fill(claimPassword);
+    await first.locator('#first-run-confirm').fill(claimPassword);
+    firstPending=false; // A second tab claimed the administrator before this submit.
+    await first.locator('#first-run-submit').click();
+    await first.locator('#login-form').waitFor();
+    assert(await first.locator('#first-run-retry').isHidden());
+    assert.equal(await first.locator('#first-run-password').inputValue(),'');
+    await first.close();
+    const guide = await context.newPage();
+    const setup = {account:false, cloud:false, indexer:false}, submitted = [];
+    await guide.route('**/discover/api/onboarding', route => route.fulfill({json:setup}));
+    await guide.route('**/discover/api/onboarding-*', route => {
+      const step = route.request().url().split('onboarding-').pop(), data = route.request().postDataJSON();
+      submitted.push({step, data});
+      if (step === 'cloud' && data.refresh_token === 'bad-fixture') return route.fulfill({status:400,json:{error:'令牌未通过验证'}});
+      setup[step] = true;
+      return route.fulfill({json:{complete:true,message:'验证通过'}});
+    });
+    await guide.goto(origin+'/discover/');
+    await guide.locator('#setup-account').waitFor();
+    for (const width of [1440, 768, 390, 320]) {
+      await guide.setViewportSize({width,height:850});
+      assert(await guide.evaluate(()=>document.documentElement.scrollWidth<=innerWidth), 'setup overflow at '+width);
+    }
+    await guide.locator('#setup-current-password').fill('fixture-password');
+    await guide.locator('#setup-account button').click();
+    await guide.locator('#setup-cloud').waitFor();
+    assert.equal(submitted[0].step,'account');
+    assert.equal(submitted[0].data.password,'fixture-password');
+    await guide.locator('#setup-token').fill('bad-fixture');
+    await guide.locator('#setup-cloud button').click();
+    await guide.getByText('令牌未通过验证').waitFor();
+    assert(await guide.locator('#setup-cloud').isVisible());
+    await guide.locator('#setup-token').fill('fixture-refresh-token');
+    await guide.locator('#setup-cloud button').click();
+    await guide.locator('#setup-indexer').waitFor();
+    assert.equal(await guide.locator('#setup-token').inputValue(),'');
+    assert.equal(new URL(await guide.locator('#setup-indexer-link').getAttribute('href'), origin).pathname,'/search/');
+    await guide.locator('#setup-indexer button').click();
+    await guide.locator('#setup-finished').waitFor();
+    await guide.locator('#setup-search').click();
+    await guide.locator('#query').waitFor();
+    await guide.reload(); await guide.locator('#query').waitFor();
+    assert(await guide.locator('#setup-guide').isHidden());
+    await guide.locator('nav [data-view=settings]').click();
+    await guide.locator('[data-setup-step=account]').click();
+    await guide.locator('input[name=setup-account-mode][value=change]').check();
+    await guide.locator('#setup-username').fill('new-admin');
+    await guide.locator('#setup-current-password').fill('fixture-current');
+    await guide.locator('#setup-password').fill('fixture-new');
+    await guide.route('**/discover/api/onboarding-account', route => {
+      const data = route.request().postDataJSON();
+      assert.deepEqual(data,{username:'new-admin',password:'fixture-new',current_password:'fixture-current'});
+      return route.fulfill({json:{complete:true,message:'账号已更新',reauthenticate:true}});
+    });
+    await guide.route('**/discover/api/session', route => route.fulfill({status:401,json:{error:'请重新登录'}}));
+    await guide.locator('#setup-account button').click();
+    await guide.locator('#login-hint').waitFor();
+    assert.equal(await guide.locator('#username').inputValue(),'new-admin');
+    assert.equal(await guide.locator('#password').inputValue(),'');
+    assert.deepEqual(await guide.evaluate(()=>Object.values(sessionStorage)),[]);
+    await guide.close();
     const blocked=await context.newPage();
     await blocked.addInitScript(() => Object.defineProperty(window,'localStorage',{get(){throw new Error('Storage blocked');}}));
     await blocked.goto(origin+'/discover/');
@@ -197,6 +318,6 @@ const {chromium} = require('playwright');
     await worker.locator('#watch').click();
     assert.equal(worker.url(), playback+'/');
     assert.deepEqual(errors,[]);
-    console.log('UI check passed: five views at 320–1440px, scoped delete-all confirmation/payload, recommendations, grouped versions, SVGs, escaping, theme persistence/Emby sync, blocked storage and contrast.');
+    console.log('UI check passed: browser owner claim, guided setup, credential rotation, five views at 320–1440px, scoped delete-all confirmation/payload, recommendations, grouped versions, SVGs, escaping, theme persistence/Emby sync, blocked storage and contrast.');
   } finally {if(browser)await browser.close();await new Promise(resolve=>server.close(resolve));}
 })().catch(error=>{console.error(error);process.exitCode=1;});

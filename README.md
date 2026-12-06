@@ -33,24 +33,15 @@ sha256sum -c cinema-all-in-one.sh.sha256
 sudo bash cinema-all-in-one.sh
 ```
 
-3. Windows 双击 `Open.cmd`，输入新的 `用户@VPS地址`；保持隧道窗口开启，在 Emby、OpenList、Prowlarr、Sonarr 和 qB 的原生页面分别将本地运维管理员设为 `admin`，填写同一个自选管理员密码。五个服务分别保存账号，修改一处密码后须逐个更新。普通观众使用独立 Emby 账号，PT 站点和云盘使用各自的授权。
-4. 打开 `http://127.0.0.1:8097/discover/`，使用 Emby 管理员登录，首次登录会创建电影和电视剧媒体库。在设置中读取已有 OpenList 挂载，选择阿里云盘 Open 挂载并启用，也可输入新路径（如 `/aliyun-drive`）和 Open Refresh Token 创建挂载。随后配置下载器与追剧，通过“配置 Indexer”添加站点。首次连接时分别填写 OpenList 和 qB 管理员密码。后续连接沿用已保存的服务凭据，可在设置页刷新状态。
-5. 在 VPS 构建播放入口并开启 HTTPS：
-
-```bash
-cd /opt/cinema
-sudo docker compose --profile connected up -d --build relay uploader
-sudo bash install.sh public
-sudo bash install.sh verify
-```
-
-完成云盘授权、下载器接线和站点配置后，用 `verify` 验收。它会检查后台七项状态，并确认上传心跳持续更新。配置尚未完成时也可以使用管理后台。
+3. 在 SSH 终端按提示输入域名。打开安装器显示的首次设置 HTTPS 链接，在「创建影院管理员」填写用户名、密码及确认密码。成功后会自动登录，进入第二步。若需要重显未使用的链接，在 VPS 安装目录运行 `sudo bash install.sh setup-link`。
+4. 在「连接阿里云盘」填写阿里云盘 Open Refresh Token 并验证。然后从「添加搜索站点」打开 Prowlarr，在 Indexers 添加自己的 PT 站点，点击 Test，通过后点击 Save。回到门户点击「验证已保存的站点」。
+5. 三步完成后，登录默认进入找片页。之后可从「设置」更换统一账号、复核云盘或索引器，展开「高级设置与服务管理」可选择其他挂载或调整保留天数。完整功能的后台验收命令为 `cd /opt/cinema && sudo bash install.sh verify`。
 
 默认源码和运行目录为 `/opt/cinema`。安装器不覆盖旧配置、不卸载冲突软件、不调整防火墙；依赖和容器镜像需要联网下载。Debian 12 amd64 已实测，其余受支持版本/架构未做真机安装验收。
 
 电影墙由 Emby 验证账号和片库权限。使用 Cloudflare Tunnel 时也可以保留 Emby 用户名和密码登录。如果整个观影主机启用了 Cloudflare Access，浏览器会先要求额外身份验证，Emby 客户端也可能无法连接。
 
-管理员用 Emby 管理员账号登录 `/discover/`。公网的 `/search/`、`/sonarr/`、`/qb/`、`/openlist/` 先由门户验证 Emby 管理员会话，再进入原生应用各自的认证。网关转发时会移除门户会话 Cookie，并保留原生应用自己的登录凭据。
+管理员在同一浏览器登录 `/discover/` 后，可直接打开 Prowlarr（`/search/`）、Sonarr（`/sonarr/`）、qBittorrent（`/qb/`）与 OpenList（`/openlist/`）。退出门户会关闭这四个公网管理入口的访问权限。PT 站点和云盘授权由各自提供方签发。
 
 需要从命令行接线或轮换已保存的后台凭据时，按 [SETUP.md](docs/SETUP.md) 完成挂载后执行 `bash install.sh setup`。不要把旧服务器的私有状态当作通用部署包。
 
