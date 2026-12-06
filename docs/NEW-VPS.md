@@ -33,50 +33,30 @@ bash cinema-all-in-one.sh
 
 校验应显示 `OK`。按提示输入纯域名，例如 `movie.example.com`，不加 `https://` 或路径。默认安装到 `/opt/cinema`，完整项目源码也会解压到这个目录。
 
-安装器会安装缺少的 Docker 依赖；已有 Docker 不会被卸载替换，缺 Compose v2 时会提示补齐。初次启动 Emby、OpenList、Prowlarr、Sonarr、qBittorrent、定制页面和等待配置的 uploader；此时 relay/公网入口尚未开启。安装过程不更改防火墙。
+安装器会安装缺少的 Docker 依赖；已有 Docker 不会被卸载替换，缺 Compose v2 时会提示补齐。初次启动后台服务并开放 HTTPS 首次设置入口。安装过程不更改防火墙。
 
 需要自定义目录时使用 `bash cinema-all-in-one.sh --dir /opt/my-cinema`，后续命令相应替换路径。相同安装包可重跑恢复安装流程，不能当作覆盖旧版本的升级命令。
 
-## 3. 打开管理页面，完成首次账号设置
+## 3. 设置统一管理员账号
 
-Windows 双击源码根目录或交付包里的 **Open.cmd**，输入 `root@你的VPS地址` 或实际 SSH 用户名和主机名。随后按 SSH 提示认证，并保持窗口开启。脚本不保存密码，默认 SSH 端口 22；自定义端口可在文件末尾的 ssh 命令增加 `-p 端口`。
+安装器会在 SSH 终端显示本站的首次设置 HTTPS 链接。在自己的浏览器打开它，在「创建影院管理员」填写自选用户名、密码和确认密码，再点击「创建账号并继续」。成功后已经登录，页面会进入连接阿里云盘的步骤。普通观众以后使用单独创建的 Emby 观影账号。
 
-也可在本机终端手动建立隧道：
-
-```powershell
-ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L 127.0.0.1:8097:127.0.0.1:8097 -L 127.0.0.1:8095:127.0.0.1:8095 -L 127.0.0.1:5244:127.0.0.1:5244 -L 127.0.0.1:9696:127.0.0.1:9696 -L 127.0.0.1:8989:127.0.0.1:8989 -L 127.0.0.1:8080:127.0.0.1:8080 -L 127.0.0.1:8096:127.0.0.1:8096 root@你的VPS地址
-```
-
-在自己电脑的浏览器依次设置：
-
-| 页面 | 首次必须完成的内容 |
-| --- | --- |
-| `http://127.0.0.1:8096` | 完成 Emby 向导，设置有密码的管理员。媒体库可跳过，首次登录找片页时自动创建并配置中文刮削。 |
-| `http://127.0.0.1:5244/openlist/` | 创建 OpenList 管理员，并禁用游客访问。云盘挂载在下一步完成。 |
-| `http://127.0.0.1:9696/search/` | 创建 Prowlarr 管理员，认证方式 Forms，Authentication Required=Enabled，不设置免认证 Trusted Networks。 |
-| `http://127.0.0.1:8989/sonarr/` | 创建 Sonarr 管理员，同样启用 Forms 和始终认证。 |
-| `http://127.0.0.1:8080` | 用 qB 初始 admin 和临时密码登录，设置正式用户名、密码；关闭本地地址/子网免认证。 |
-
-新部署统一在上述五个原生页面设置本地运维用户名 `admin` 和同一个自选管理员密码。每个服务独立保存账号，日后改密须逐个更新，并在影院设置页更新 qB 下载器凭据。为普通观众另外创建 Emby 账号，PT 站点与云盘继续使用各自的授权。
-
-qB 临时密码在 VPS 查看：
+如果直接打开 `https://你的域名/discover/`，未设置的实例会提示输入一次性设置码。也可以重新打开完整的首次设置链接；该链接在第一次成功创建账号后失效。在 VPS 的安装目录运行以下命令，可重新显示尚未使用的链接。
 
 ```bash
 cd /opt/cinema
-docker compose logs --tail=100 qbittorrent
+sudo bash install.sh setup-link
 ```
 
-日志包含初始密码，只在自己的终端查看。
+已经设置过的实例显示普通管理员登录页。管理员之后可以从「设置 → 统一管理员账号」沿用当前账号或更换用户名和密码。变更后用新凭据重新登录。
 
-## 4. 在定制页面连接云盘、站点和下载器
+## 4. 连接阿里云盘并添加 PT 站点
 
-打开 `http://127.0.0.1:8097/discover/`，用 **Emby 管理员**登录，进入“设置”：
+1. **连接阿里云盘。** 获取自己的阿里云盘 Open Refresh Token。在 OpenList 授权页面选择阿里云盘应用登录，勾选使用 OpenList 提供的参数，扫码授权并复制 Refresh Token。在向导中粘贴，点击「连接并验证云盘」。已经配置好当前挂载时，可留空重新验证。此步骤会为下载、追剧和归档服务接线。[OpenList 授权页](https://api.oplist.org) · [官方图文说明](https://doc.oplist.org/guide/drivers/aliyundrive_open)
+2. **添加搜索站点。** 点击「打开 Prowlarr」，在 Indexers 添加自己的站点，填写该站点要求的凭据，点击 Test，通过后点击 Save。回到门户，点击「验证已保存的站点」，等待站点启用及追剧同步验证通过。
+3. 点击「开始找片」。也可以先选「稍后再配」，之后从「设置」回到向导。完成全部步骤后，日常登录会直接进入找片页。
 
-1. 已有正常的阿里云盘 Open 挂载时可直接选用。创建新挂载时，展开 Refresh Token 引导，访问 [OpenList 授权页](https://api.oplist.org)，选择阿里云盘应用登录，勾选使用 OpenList 提供的参数，扫码并取得阿里云盘 **Open** Refresh Token。只使用该授权方式对应的令牌，详见 [OpenList 官方说明](https://doc.oplist.org/guide/drivers/aliyundrive_open)。
-2. 在设置页读取现有挂载，或填入新的顶级路径和 Refresh Token。首次验证 OpenList 和随后配置 qB 时，分别输入刚设置的管理员密码。首次连接时两个用户名留空即可沿用当前 Emby 管理员名。已有站点可填写各自的实际账号。OpenList 密码只用于本次交换管理 Token；qB 凭据供后台下载服务使用，保存于私有配置。
-3. 核验已有挂载或新建并启用。默认路径 `/aliyun` 被占用时可用 `/aliyun-drive`。门户准备 Movies、TV、隔离暂存目录并将前两者加入片库。随后配置下载器与追剧，接通三个 qB 分类、Prowlarr 下载器、Sonarr 剧库和应用同步。无需复制应用 API Key，也无需手填 OpenList 内部管理 Token。
-4. 点击“配置 Indexer”，在 Prowlarr 添加自己的 PT 站点，填写站点 Cookie 或 API Key，逐个 Test 后保存。在 Prowlarr Settings → Apps 确认 Sonarr 连接与索引器同步。
-5. 回到“设置”刷新，黄色提示会列出未完成或异常项。保留天数默认 7；0 为关闭，仅清理已经云端发布并复核成功的本地内容和对应做种任务。
+设置页的「高级设置与服务管理」保留自选挂载路径、管理工具、服务状态和本地文件保留天数等功能。若当前挂载有误，先在这里读取或切换挂载，再返回向导复核。默认 `/aliyun` 已被其他存储占用时，可使用 `/aliyun-drive` 等独立顶级路径。
 
 首次用 Emby 管理员登录找片页时，自动创建电影、电视剧两库，设置中文、中国地区，优先 TMDB，关闭视频截图等高消耗功能，无需额外点击。成功后保存初始化标记，后续登录及服务重启保留你调整过的配置；需要恢复推荐配置时使用“Emby 海报与简介 → 应用推荐刮削设置”。初始化失败不阻止登录，设置页显示黄色提示，可重试。已有媒体库保留名称与路径，补充缺失资料和图片，保留手工修改。元数据保存在 VPS 的 `state/emby`，不写云盘。之后新片随 Emby 扫描自动刮削。
 
@@ -90,22 +70,16 @@ docker compose logs --tail=100 qbittorrent
 
 无需手工更改这些目录；主机对应文件位于 `/opt/cinema/media/`。
 
-## 5. 构建播放入口并开启 HTTPS
+## 5. 验证公网入口和后台服务
 
-在 VPS 执行：
+新装单机已开启 HTTPS。若证书未签发，检查域名 A/AAAA、80/443 防火墙规则及端口占用。已有实例需要恢复项目网关时，可在安装目录执行 `bash install.sh public`，按提示使用 Emby 管理员完成账号检查。
+
+云盘和站点验证完成后，在 VPS 执行以下命令，核对后台状态和上传心跳。首次配置期间可先执行 `bash install.sh status` 查看容器。
 
 ```bash
 cd /opt/cinema
-docker compose --profile connected up -d --build relay uploader
-bash install.sh public
 bash install.sh verify
 ```
-
-第一条构建 relay，下载固定版本的 Go 上游并应用包内补丁，首次可能需要一些时间。`public` 会提示输入 Emby 管理员，检查所有启用账号都有密码，以及管理应用的认证状态，通过后启动 HTTPS 网关。该检查不会保存本次密码。
-
-若账号检查未通过，按错误回到相应应用修正，再运行 `bash install.sh public`。若证书失败，检查域名 A/AAAA、80/443 放行和端口占用。
-
-云盘授权、下载器接线和站点配置完成后，运行 `bash install.sh verify`。后台七项检查通过且上传服务心跳持续更新时，命令才会成功。基础安装阶段可先用 `bash install.sh status` 查看容器。
 
 | 公网地址 | 用途 |
 | --- | --- |
@@ -116,7 +90,7 @@ bash install.sh verify
 | `https://你的域名/qb/` | 下载和做种管理 |
 | `https://你的域名/openlist/` | 云盘高级管理 |
 
-管理员首次配置或排障时可用 `Open.cmd` 打开 SSH 隧道，关闭窗口后公网服务继续运行。日常观影直接访问 HTTPS 域名。公网原生后台入口先检查 `/discover/` 的 Emby 管理员会话，再由对应应用验证其原生账号。
+管理员登录公网门户后，可在同一浏览器打开以上四个原生管理工具。退出门户后，再进入这些地址需要重新登录。排障时也可以在 Windows 双击 `Open.cmd`，输入 `用户@VPS地址` 并保持 SSH 隧道开启，通过回环端口直接管理各应用。
 
 ## 6. 日常使用和验证
 

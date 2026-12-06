@@ -139,7 +139,7 @@ while (($#)); do
     case "$1" in
         --dir) [[ $# -ge 2 ]] || { echo '缺少 --dir 路径' >&2; exit 1; }; DEST=$2; shift 2 ;;
         --role) [[ $# -ge 2 && $2 =~ ^(all|playback|worker)$ ]] || { echo '角色须为 all、playback 或 worker。' >&2; exit 1; }; ROLE=("$2"); shift 2 ;;
-        --help|-h) echo '用法：sudo bash cinema-all-in-one.sh [--dir /opt/cinema] [--role all|playback|worker]'; exit 0 ;;
+        --help|-h) printf '%s\n' '用法：sudo bash cinema-all-in-one.sh [--dir /opt/cinema] [--role all|playback|worker]' '全新 all 单机安装只需输入域名。请在安装完成后打开终端显示的一次性 HTTPS 设置链接创建账号。'; exit 0 ;;
         *) echo "未知参数：$1" >&2; exit 1 ;;
     esac
 done

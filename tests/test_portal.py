@@ -1,5 +1,6 @@
 import http.cookiejar
 from http.server import ThreadingHTTPServer
+from http.client import HTTPConnection
 import json
 from pathlib import Path
 import sys
@@ -211,6 +212,41 @@ class PortalTests(unittest.TestCase):
                     error.close()
                     raise
             try:
+                self.assertEqual(call('first-run')[1], {'pending': False})
+                def landing(target):
+                    conn = HTTPConnection('127.0.0.1', server.server_port)
+                    try:
+                        conn.request('GET', '/discover/api/landing')
+                        redirect = conn.getresponse()
+                        self.assertEqual((redirect.status, redirect.getheader('Location')), (302, target))
+                        self.assertEqual(redirect.getheader('Cache-Control'), 'no-store')
+                        redirect.read()
+                    finally:
+                        conn.close()
+                landing('/web/index.html')
+                with self.assertRaises(HTTPError) as closed:
+                    call('first-run', {'token': 'expired'})
+                self.assertEqual(closed.exception.code, 409)
+                with patch('portal.server.onboarding.claim_pending', return_value=True), \
+                        patch('portal.server.onboarding.claim_owner') as claim:
+                    landing('/discover/')
+                    self.assertEqual(call('first-run')[1], {'pending': True})
+                    body = {'token': 'example', 'username': 'admin', 'password': 'example'}
+                    with self.assertRaises(HTTPError) as denied:
+                        call('first-run', body, {'Origin': 'https://other.invalid'})
+                    self.assertEqual(denied.exception.code, 403)
+                    claim.assert_not_called()
+                    claim.side_effect = PermissionError
+                    with self.assertRaises(HTTPError) as invalid:
+                        call('first-run', body)
+                    self.assertEqual(invalid.exception.code, 403)
+                    claim.side_effect = None
+                    with patch.object(app, 'initialize_library'):
+                        response, claimed = call('first-run', body)
+                    self.assertEqual(set(claimed), {'csrf', 'username'})
+                    self.assertIn('HttpOnly', response.headers['Set-Cookie'])
+                    self.assertEqual(call('session')[1]['csrf'], claimed['csrf'])
+                    call('logout', {}, {'X-CSRF-Token': claimed['csrf']})
                 with self.assertRaises(HTTPError) as err:
                     call('metrics')
                 self.assertEqual(err.exception.code, 401)

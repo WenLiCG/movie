@@ -117,7 +117,13 @@ function signedIn(value, username = '') {
   if (value) {
     $('logout').title = username ? `退出登录（当前账号：${username}）` : '退出登录';
     loadRecommendations();
+    openInitialSetup(username);
   } else {
+    setupState = null; setupSeen = false; setupUser = '';
+    $('setup-guide').hidden = true;
+    clearSetupSecrets();
+    $('setup-account').reset(); updateAccountMode();
+    setupFeedback();
     recommendationGeneration++;
     missingConfigCount = 0;
     csrf = '';
@@ -146,6 +152,18 @@ function signedIn(value, username = '') {
   $('login').hidden = value || leavingAccount;
   for (const id of ['workspace', 'metrics', 'logout', 'watch']) $(id).hidden = !value;
   document.querySelector('nav').hidden = !value;
+  if (!value && !leavingAccount) {
+    try {
+      const name = sessionStorage.getItem('cinema-setup-login');
+      if (name) {
+        sessionStorage.removeItem('cinema-setup-login');
+        $('username').value = name;
+        $('login-hint').textContent = '统一账号已更新。请使用新凭据登录，然后继续设置。';
+        $('login-hint').hidden = false;
+      }
+    } catch {}
+  }
+  if (value) $('login-hint').hidden = true;
   // A fresh document separates the next login from outstanding polls and dialog state.
   if (leavingAccount) location.reload();
 }
@@ -181,9 +199,94 @@ function row(title, meta, cls = 'result-row') {
   meta.filter(v => v !== undefined && v !== null && v !== '').forEach(v => details.append(node('span', String(v), Object.hasOwn(metaTones,v) ? 'status-label ' + metaTones[v] : undefined)));
   body.append(details); el.append(body); return el;
 }
-async function show(view) { currentView = view; syncConfigWarning(); document.querySelectorAll('.view').forEach(el => el.hidden = el.id !== view); document.querySelectorAll('[data-view]').forEach(el => { if (el.dataset.view === view) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current'); }); try { if (view === 'settings') await status(); if (view === 'series') await series(); if (view === 'tasks') await tasks(); if(view==='playbacks')await playbacks(); } catch (e) { notice(e.message, true); } }
+async function show(view) { if (currentView === 'settings' && view !== 'settings') clearSetupSecrets(); currentView = view; syncConfigWarning(); document.querySelectorAll('.view').forEach(el => el.hidden = el.id !== view); document.querySelectorAll('[data-view]').forEach(el => { if (el.dataset.view === view) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current'); }); try { if (view === 'settings') await status(); if (view === 'series') await series(); if (view === 'tasks') await tasks(); if(view==='playbacks')await playbacks(); } catch (e) { notice(e.message, true); } }
 document.querySelectorAll('[data-view]').forEach(el => el.onclick = () => show(el.dataset.view));
 ['username', 'password'].forEach(id => $(id).addEventListener('input', () => { $('login-error').hidden = true; }));
+async function checkFirstRun() {
+  if (playbackServer) return false;
+  const info = await api('first-run');
+  if (info.pending !== true) {
+    firstRunToken = '';
+    return false;
+  }
+  $('first-run-retry').hidden = $('login').hidden = true;
+  $('first-run-code-field').hidden = $('first-run-code').disabled = Boolean(firstRunToken);
+  $('first-run').hidden = false;
+  (firstRunToken ? $('first-run-username') : $('first-run-code')).focus();
+  return true;
+}
+
+function showFirstRunLogin(message, retry = false) {
+  $('first-run').hidden = true;
+  $('login').hidden = false;
+  $('login-hint').textContent = message;
+  $('login-hint').hidden = false;
+  $('first-run-retry').hidden = !retry;
+}
+
+async function reopenFirstRun() {
+  if (csrf) { firstRunToken = ''; return; }
+  try {
+    if (!await checkFirstRun()) showFirstRunLogin('首次设置已结束，请使用影院管理员账号登录。');
+  } catch {
+    showFirstRunLogin('暂时无法确认首次设置状态，请重试或使用已有账号登录。', true);
+  }
+}
+window.addEventListener('cinema-setup-link', reopenFirstRun);
+$('first-run-retry').onclick = () => action($('first-run-retry'), reopenFirstRun);
+
+$('first-run-form').onsubmit = async event => {
+  event.preventDefault();
+  const button = $('first-run-submit');
+  if (button.disabled) return;
+  const feedback = $('first-run-status');
+  const password = $('first-run-password').value;
+  feedback.hidden = false;
+  feedback.className = 'login-error';
+  if (password !== $('first-run-confirm').value) {
+    feedback.textContent = '两次输入的密码不同，请重新确认。';
+    $('first-run-confirm').focus();
+    return;
+  }
+  const name = $('first-run-username').value.trim();
+  const token = firstRunToken || $('first-run-code').value.trim();
+  button.disabled = true;
+  feedback.className = 'muted';
+  feedback.textContent = '正在创建管理员并验证各服务，请保持此页打开…';
+  try {
+    const result = await api('first-run', {token, username:name, password});
+    firstRunToken = '';
+    $('first-run-form').reset();
+    $('first-run').hidden = true;
+    await startPortalSession(result);
+  } catch (error) {
+    if (csrf) { notice(error.message, true); return; }
+    if ([403,409].includes(error.status)) {
+      firstRunToken = '';
+      $('first-run-form').reset();
+      feedback.hidden = true;
+      $('username').value = name;
+      showFirstRunLogin(error.status === 403
+        ? '设置码无效。已有账号可直接登录；首次安装可重新打开安装器显示的设置链接。'
+        : '首次设置已结束，请使用已创建的管理员账号登录。', error.status === 403);
+    } else {
+      feedback.className = 'login-error';
+      feedback.textContent = error.status === 400
+        ? '账号创建未完成，请核对用户名和密码后重试。'
+        : '暂时无法确认创建结果。请稍后重试，或重新打开安装器的设置链接查看状态。';
+    }
+  } finally { button.disabled = false; }
+};
+
+async function startPortalSession(result) {
+  csrf = result.csrf;
+  firstRunToken = '';
+  $('first-run').hidden = $('first-run-retry').hidden = true;
+  signedIn(true, result.username);
+  metrics();
+  await status();
+}
+
 $('login-form').onsubmit = async event => {
   event.preventDefault();
   const button = event.submitter || $('login-form').querySelector('button');
@@ -191,11 +294,8 @@ $('login-form').onsubmit = async event => {
   $('login-error').hidden = true;
   try {
     const result = await api('login', {username: $('username').value, password: $('password').value});
-    csrf = result.csrf;
     $('password').value = '';
-    signedIn(true, result.username);
-    metrics();
-    await status();
+    await startPortalSession(result);
   } catch (error) {
     if ($('login').hidden) notice(error.message, true);
     else { $('login-error').textContent = error.message; $('login-error').hidden = false; }
@@ -540,6 +640,124 @@ $('follow-form').onsubmit=async event=>{
   if(currentView==='series')series().catch(e=>notice(e.message,true));
   if(mode==='manual')await action(null,()=>openEpisodes({id,title}));
 };
+const setupSteps = ['account', 'cloud', 'indexer'];
+let setupState = null, setupUser = '', setupBusy = false, setupSeen = false;
+
+function clearSetupSecrets() {
+  for (const id of ['setup-current-password', 'setup-password', 'setup-token']) $(id).value = '';
+}
+
+function setupFeedback(message = '', error = false) {
+  const feedback = $('setup-feedback');
+  feedback.textContent = message;
+  feedback.hidden = !message;
+  feedback.classList.toggle('warning-text', error);
+}
+
+function displaySetup(step, focus = false) {
+  for (const button of document.querySelectorAll('[data-setup-step]')) {
+    const name = button.dataset.setupStep;
+    const done = setupState[name];
+    button.querySelector('small').textContent = done ? '已完成' : '待设置';
+    button.classList.toggle('complete', done);
+    if (name === step) button.setAttribute('aria-current', 'step');
+    else button.removeAttribute('aria-current');
+  }
+  for (const form of document.querySelectorAll('[data-setup-panel]')) form.hidden = form.dataset.setupPanel !== step;
+  $('setup-finished').hidden = Boolean(step);
+  $('setup-later').hidden = !setupSteps.some(name => !setupState[name]);
+  if (focus) (step ? $('setup-' + step) : $('setup-finished')).querySelector('h3').focus();
+}
+
+async function readSetup() {
+  const session = csrf;
+  const state = await api('onboarding');
+  if (csrf !== session || !setupSteps.every(name => typeof state[name] === 'boolean')) return false;
+  setupState = state;
+  $('setup-guide').hidden = false;
+  return true;
+}
+
+async function openInitialSetup(username) {
+  if (playbackServer) return;
+  const session = csrf;
+  setupUser = username || $('username').value;
+  $('setup-username').value = setupUser;
+  $('setup-current-user').textContent = setupUser;
+  try {
+    if (!await readSetup()) return;
+    const step = setupSteps.find(name => !setupState[name]);
+    if (!setupSeen) {
+      setupSeen = true;
+      $('advanced-settings').open = false;
+      displaySetup(step);
+      if (step && currentView === 'search') show('settings');
+    }
+  } catch (error) {
+    if (csrf === session) notice('无法读取设置进度，可在设置页点击刷新重试。', true);
+  }
+}
+
+function updateAccountMode() {
+  const change = $('setup-account').elements['setup-account-mode'].value === 'change';
+  $('setup-new-credentials').hidden = !change;
+  $('setup-username').disabled = $('setup-password').disabled = !change;
+  $('setup-password').value = '';
+}
+$('setup-account').elements['setup-account-mode'].forEach(input => input.onchange = updateAccountMode);
+
+for (const button of document.querySelectorAll('[data-setup-step]')) button.onclick = () => {
+  clearSetupSecrets();
+  setupFeedback();
+  displaySetup(button.dataset.setupStep, true);
+};
+$('setup-later').onclick = $('setup-search').onclick = () => {
+  clearSetupSecrets();
+  show('search');
+  $('query').focus();
+};
+
+for (const form of document.querySelectorAll('[data-setup-panel]')) form.onsubmit = async event => {
+  event.preventDefault();
+  if (setupBusy) return;
+  const session = csrf, step = form.dataset.setupPanel;
+  const button = form.querySelector('[type=submit]');
+  let body = {};
+  if (step === 'account') {
+    const change = !$('setup-new-credentials').hidden;
+    const current = $('setup-current-password').value;
+    body = change ? {username: $('setup-username').value.trim(), password: $('setup-password').value, current_password: current}
+                  : {username: setupUser, password: current};
+  } else if (step === 'cloud') {
+    body = {refresh_token: $('setup-token').value.trim()};
+  }
+  setupBusy = true;
+  button.disabled = true;
+  for (const control of document.querySelectorAll('[data-setup-step]')) control.disabled = true;
+  setupFeedback('正在验证，请稍候…');
+  try {
+    const result = await api('onboarding-' + step, body);
+    if (session !== csrf) return;
+    if (!result.complete) { setupFeedback(result.message || '验证未通过，请核对后重试。', true); return; }
+    clearSetupSecrets();
+    if (result.reauthenticate) {
+      try { sessionStorage.setItem('cinema-setup-login', body.username); } catch {}
+      signedIn(false);
+      return;
+    }
+    if (!await readSetup()) return;
+    displaySetup(setupSteps.find(name => !setupState[name]), currentView === 'settings');
+    setupFeedback(result.message || '已验证并保存。');
+    status().catch(error => notice(error.message, true));
+  } catch (error) {
+    if (session === csrf) setupFeedback(error.message, true);
+  } finally {
+    setupBusy = false;
+    button.disabled = false;
+    for (const control of document.querySelectorAll('[data-setup-step]')) control.disabled = false;
+  }
+};
+
 let statusBusy=false, statusAgain=false, qbCredentialsNeeded=null, openlistCredentialsNeeded=null;
 $('days').addEventListener('input',()=>{$('days').dataset.edited='1';});
 async function status() {
@@ -561,7 +779,11 @@ async function loadStatus() {
   $('cleanup-state').textContent = `已清理 ${s.cleanup.done} 个任务，${(s.cleanup.pending||0)+(s.cleanup.deferred||0)} 个等待复核。无法确认云端文件或本地关联的任务会保留。` + ((s.cleanup.reasons||[]).length?' '+s.cleanup.reasons.join('；')+'。':'') + (s.cleanup.last ? ' 上次清理：' + new Date(s.cleanup.last * 1000).toLocaleString() : '');
 }
 $('config-warning').onclick = () => show('settings');
-$('refresh-settings').onclick = () => action($('refresh-settings'), status);
+$('refresh-settings').onclick = () => action($('refresh-settings'), async () => {
+  await status();
+  if (!setupState) await openInitialSetup(setupUser);
+  else if (await readSetup()) displaySetup(setupSteps.find(name => !setupState[name]));
+});
 $('metadata-defaults').onclick = () => action($('metadata-defaults'), async () => {notice((await api('metadata-defaults', {})).message);await status();});
 let mountEntries=null, mountBusy=false, connecting=false, activeMount='/aliyun', mountRevision=0;
 function setActiveMount(path) {
@@ -1034,11 +1256,13 @@ setInterval(() => { if (!document.hidden && csrf) { metrics(); if (currentView =
 window.addEventListener('focus', () => { if (csrf && currentView === 'settings') status().catch(e => notice(e.message, true)); });
 (async () => {
   try {
-    const r=await api('session');
-    csrf=r.csrf;
-    signedIn(true, r.username);
-    metrics();
-    await status();
+    if (await checkFirstRun()) return;
+    if (enteredWithSetupLink) showFirstRunLogin('首次设置已结束，请使用影院管理员账号登录。');
+  } catch {
+    if (enteredWithSetupLink) showFirstRunLogin('暂时无法确认首次设置状态，请重试或使用已有账号登录。', true);
+  }
+  try {
+    await startPortalSession(await api('session'));
   } catch(error) {
     if(!csrf)signedIn(false);
     if(error.status!==401)notice(error.message,true);

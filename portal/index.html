@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN" data-playback-url="">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>找片与追剧 · 私人影院</title><link rel="stylesheet" href="/discover/style.css"><script src="/discover/paint.js"></script><script src="/discover/theme.js" defer></script><script src="/discover/app.js" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>找片与追剧 · 私人影院</title><script src="/discover/paint.js"></script><link rel="stylesheet" href="/discover/style.css"><script src="/discover/theme.js" defer></script><script src="/discover/app.js" defer></script></head>
 <body>
 <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
 <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4M7 12h10"/></symbol>
@@ -39,7 +39,21 @@
 <label class="sr-only" for="theme-select">全局主题</label><select id="theme-select" data-theme-select aria-label="全局主题"><option value="dark">深色</option><option value="light">亮色</option></select><button id="logout" class="quiet" hidden><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>退出</button>
 </header>
 <main id="main-content" tabindex="-1">
-<section id="login" class="login" hidden><svg class="login-mark icon" aria-hidden="true"><use href="#i-film"/></svg><h1>登录影院管理</h1><p class="muted">使用 Emby 管理员账号找片和追剧。只想看片？<a href="/">进入电影墙</a></p><form id="login-form"><label for="username">用户名</label><input id="username" autocomplete="username" required><label for="password">密码</label><input id="password" type="password" autocomplete="current-password" required><p id="login-error" class="login-error" role="alert" hidden></p><button class="primary">登录<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></form></section>
+<section id="first-run" class="login" aria-labelledby="first-run-title" hidden>
+<svg class="login-mark icon" aria-hidden="true"><use href="#i-film"/></svg>
+<h1 id="first-run-title">创建影院管理员</h1>
+<p>第 1 步，共 3 步。设置一个账号，统一管理电影墙与本机的下载、追剧和云盘工具。</p>
+<form id="first-run-form" method="post">
+<div id="first-run-code-field"><label for="first-run-code">一次性设置码</label><input id="first-run-code" type="password" autocomplete="off" spellcheck="false" required aria-describedby="first-run-code-help"><p id="first-run-code-help" class="muted">请使用 SSH 安装器显示的首次设置链接，或在此输入链接中 <code>#setup=</code> 后的设置码。</p></div>
+<label for="first-run-username">影院管理员用户名</label><input id="first-run-username" autocomplete="username" maxlength="64" required>
+<label for="first-run-password">密码</label><input id="first-run-password" type="password" autocomplete="new-password" minlength="4" maxlength="256" required aria-describedby="first-run-password-help"><p id="first-run-password-help" class="muted">使用 4–256 个字符。</p>
+<label for="first-run-confirm">确认密码</label><input id="first-run-confirm" type="password" autocomplete="new-password" minlength="4" maxlength="256" required>
+<p id="first-run-status" role="status" aria-live="polite" hidden></p>
+<button id="first-run-submit" class="primary" type="submit">创建账号并继续<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+</form>
+<details class="first-run-help"><summary>重新获取设置链接</summary><p>在 VPS 安装目录执行 <code>sudo bash install.sh setup-link</code>，打开显示的 HTTPS 链接。设置码仅在账号创建前有效。</p></details>
+</section>
+<section id="login" class="login" hidden><svg class="login-mark icon" aria-hidden="true"><use href="#i-film"/></svg><h1>登录影院管理</h1><p class="muted">使用 Emby 管理员账号找片和追剧。只想看片？<a href="/">进入电影墙</a></p><p id="login-hint" role="status" hidden></p><button type="button" id="first-run-retry" class="quiet" hidden>重新检查首次设置</button><form id="login-form"><label for="username">用户名</label><input id="username" autocomplete="username" required><label for="password">密码</label><input id="password" type="password" autocomplete="current-password" required><p id="login-error" class="login-error" role="alert" hidden></p><button class="primary">登录<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></form></section>
 <div id="workspace" hidden><button id="config-warning" class="config-warning" hidden><span class="warning-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3v1"/></svg></span><span id="config-warning-text"></span></button>
 <section id="search" class="view search-view"><div class="search-heading"><svg class="search-mark icon" aria-hidden="true"><use href="#i-film"/></svg><h1>今天想看什么？</h1><p class="muted">找到喜欢的电影，或让下一集自动来到你的片库。</p></div><form id="search-form" class="search-form"><label class="sr-only" for="query">电影或电视剧名称</label><svg class="icon search-input-icon" aria-hidden="true"><use href="#i-search"/></svg><input id="query" type="search" placeholder="搜索电影或电视剧名称" maxlength="200" required><button class="primary">搜索<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></form><fieldset class="kind"><legend class="sr-only">搜索类型</legend><label><input type="radio" name="kind" value="movie" checked><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>电影资源</label><label><input type="radio" name="kind" value="tv"><svg class="icon" aria-hidden="true"><use href="#i-tv"/></svg>剧集／综艺 · 全部资源</label></fieldset>
 <section id="recommendations" class="recommendations" aria-labelledby="recommendation-heading"><h2 id="recommendation-heading">从你的站点发现好片</h2><p id="recommendation-status" class="muted" role="status">正在读取站点近期列表…</p><div id="recommendation-groups"></div></section>
@@ -47,7 +61,41 @@
 <div id="filters" class="filters" hidden><label>清晰度<select id="resolution"><option value="">全部清晰度</option><option selected>1080p</option><option>4K</option><option>720p</option><option>1080i</option><option>未知</option></select></label><label>编码<select id="codec"><option value="">全部编码</option><option>H.264</option><option>H.265</option><option>AV1</option><option>未知</option></select></label><label>来源<select id="site"><option value="">全部站点</option></select></label><label class="check"><input id="free" type="checkbox">仅免费</label><button id="reset-filters" type="button" class="quiet" hidden>重置筛选</button><small>按体积从小到大排序 · 清晰度与编码根据资源名称识别</small></div><p id="search-warning" class="warning-text" role="status" hidden></p><p id="result-count" class="muted" aria-live="polite"></p><p id="tv-download-note" class="muted" hidden>下载此资源：只下载所选资源，合集会下载整包；不创建或修改追剧。按此版本追更：保存版本规则并自动追更。</p><div id="results"></div></section>
 <section id="series" class="view" hidden><div class="section-heading"><div><h1><svg class="icon" aria-hidden="true"><use href="#i-tv"/></svg>我的追剧</h1><p class="muted">自动寻找新集，下载后上传到你的云端片库。</p></div><button id="refresh-series"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button></div><small id="series-refresh-status" class="muted"></small><div id="series-list"></div></section>
 <section id="tasks" class="view" hidden><div class="section-heading"><div><h1><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载与归档</h1><p class="muted">下载完成后还需上传、校验和入库，之后到电影墙观看。</p></div><button id="refresh-tasks"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button></div><small id="task-refresh-status" class="muted"></small><div id="task-list"></div></section>
-<section id="playbacks" class="view" hidden><div class="section-heading"><div><h1><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>播放记录</h1><p class="muted">查看最近 100 次播放请求，每 10 秒更新。按视频与分片响应判断链路，播放列表、海报和登录请求仍会经过影院。</p></div><button id="refresh-playbacks"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button></div><p class="muted">“网盘直连跳转”表示已下发网盘地址；客户端报告播放进度后才说明播放器在播放。记录仅管理员可见，不保存完整直链和令牌。</p><small id="playback-refresh-status" class="muted"></small><div id="playback-list"></div></section><section id="settings" class="view settings" hidden><div class="section-heading"><div><h1><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>让影院自己运转</h1><p class="muted">连接一次，日常只管找片和观看。</p></div><button id="refresh-settings" type="button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button></div><div class="settings-grid"><div class="settings-column"><div class="setting-block"><h2><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg>阿里云盘</h2><details id="openlist-credentials"><summary>OpenList 管理员凭据</summary>
+<section id="playbacks" class="view" hidden><div class="section-heading"><div><h1><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>播放记录</h1><p class="muted">查看最近 100 次播放请求，每 10 秒更新。按视频与分片响应判断链路，播放列表、海报和登录请求仍会经过影院。</p></div><button id="refresh-playbacks"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button></div><p class="muted">“网盘直连跳转”表示已下发网盘地址；客户端报告播放进度后才说明播放器在播放。记录仅管理员可见，不保存完整直链和令牌。</p><small id="playback-refresh-status" class="muted"></small><div id="playback-list"></div></section><section id="settings" class="view settings" hidden><div class="section-heading"><div><h1><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>影院设置</h1></div><button id="refresh-settings" type="button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button></div><section id="setup-guide" aria-labelledby="setup-title" hidden>
+<div class="setup-heading"><h2 id="setup-title">影院设置向导</h2><button id="setup-later" type="button" class="quiet">稍后再配</button></div>
+<div class="setup-layout">
+<ol class="setup-steps" aria-label="设置步骤">
+<li><button type="button" data-setup-step="account"><span class="step-number">1</span><span>统一管理员账号<small>待设置</small></span></button></li>
+<li><button type="button" data-setup-step="cloud"><span class="step-number">2</span><span>连接阿里云盘<small>待设置</small></span></button></li>
+<li><button type="button" data-setup-step="indexer"><span class="step-number">3</span><span>添加搜索站点<small>待设置</small></span></button></li>
+</ol>
+<div class="setup-content">
+<form id="setup-account" data-setup-panel="account" hidden>
+<h3 tabindex="-1">统一管理员账号</h3><p>用此账号登录电影墙或找片门户，即可打开 Indexer、OpenList 和其他影院后台。</p>
+<fieldset class="account-mode"><legend>使用哪组凭据？</legend>
+<label><input type="radio" name="setup-account-mode" value="keep" checked> 沿用当前账号 <span id="setup-current-user"></span></label>
+<label><input type="radio" name="setup-account-mode" value="change"> 更换账号或密码</label></fieldset>
+<label for="setup-current-password">当前影院管理员密码</label><input type="password" id="setup-current-password" autocomplete="current-password" required>
+<div id="setup-new-credentials" hidden><label for="setup-username">统一管理员用户名</label><input type="text" id="setup-username" autocomplete="username" required disabled><label for="setup-password">统一管理员密码</label><input type="password" id="setup-password" autocomplete="new-password" required disabled></div>
+<button class="primary" type="submit">验证并统一账号</button>
+</form>
+<form id="setup-cloud" data-setup-panel="cloud" hidden>
+<h3 tabindex="-1">连接阿里云盘</h3><p>填写阿里云盘 Open 的 Refresh Token。影院将验证云盘挂载，并连接下载、追剧和上传服务。</p>
+<label for="setup-token">Refresh Token（刷新令牌）</label><input type="password" id="setup-token" autocomplete="off" spellcheck="false" aria-describedby="setup-token-hint">
+<p id="setup-token-hint" class="muted">首次连接请填写令牌。如果已有挂载，可以留空重新验证。<a href="https://doc.oplist.org/guide/drivers/aliyundrive_open" target="_blank" rel="noopener noreferrer">查看 OpenList 扫码授权说明</a></p>
+<button class="primary" type="submit">连接并验证云盘</button>
+</form>
+<form id="setup-indexer" data-setup-panel="indexer" hidden>
+<h3 tabindex="-1">添加搜索站点</h3><p>打开 Prowlarr，在 Indexers 中添加你的 PT 站点，填写该站点的凭据。点击 Test，测试通过后点击 Save。</p>
+<a id="setup-indexer-link" class="button" href="/search/" target="_blank" rel="noopener noreferrer">打开 Prowlarr <span class="muted">（新标签页）</span></a>
+<p>保存后返回此页，验证影院能否使用该站点。</p><button class="primary" type="submit">验证已保存的站点</button>
+</form>
+<div id="setup-finished" hidden><h3 tabindex="-1">影院已配置完成</h3><p>现在可以找电影或添加追剧。要更新账号、云盘或站点，选择对应步骤。</p><button id="setup-search" type="button" class="primary">开始找片</button></div>
+<p id="setup-feedback" role="status" aria-live="polite" hidden></p>
+</div></div>
+</section>
+<details id="advanced-settings" open><summary>高级设置与服务管理</summary>
+<div class="settings-grid"><div class="settings-column"><div class="setting-block"><h2><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg>阿里云盘</h2><details id="openlist-credentials"><summary>OpenList 管理员凭据</summary>
 <label for="openlist-user">OpenList 管理员用户名</label><input id="openlist-user" autocomplete="off">
 <label for="openlist-password">OpenList 管理员密码（仅本次连接使用）</label><input id="openlist-password" type="password" autocomplete="off"></details>
 <form id="mount-form">
@@ -68,7 +116,7 @@
 <div class="setting-block"><h2><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>Emby 海报、简介与字幕</h2><p class="config-state" data-check="metadata">正在检查刮削初始化…</p><p>首次登录自动设置中文、中国地区，TMDB 优先，TVDB 等已安装来源补充。新影片入库后自动获取海报、简介和演员；未配置字幕的媒体库默认下载简体、繁体中文字幕。后续登录保留你调整过的设置。</p><p class="muted">元数据保存在 VPS 的 Emby 配置中；关闭视频截图、章节缩略图和片头检测。自动字幕需要先在 Emby 字幕插件中配置下载账号；没有匹配字幕时不会保证成功。字幕保存到 Emby 配置目录。需要恢复推荐配置时可使用下方按钮，补充缺失资料，保留已有手工修改及海报；缺少媒体库时自动创建电影、电视剧两库。</p><button id="metadata-defaults" type="button">应用推荐刮削设置</button></div></div><div class="settings-column">
 <div class="setting-block"><div class="section-heading"><h2><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>搜索站点</h2><a class="button" href="/search/" target="_blank" rel="noopener noreferrer">配置 Indexer</a></div><p id="indexer-state" class="config-state" data-check="indexers">正在检查搜索站点…</p><p class="muted">在 Prowlarr 添加站点及凭据，通过 Test 后返回此页。</p></div>
 <div class="setting-block"><h2><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>下载器与追剧连接</h2><p class="config-state" data-check="downloader">正在检查下载器…</p><p class="config-state" data-check="uploader">正在检查上传服务…</p><p class="config-state" data-check="television">正在检查追剧配置…</p><p class="muted">配置未完成时，使用“阿里云盘”中的“配置下载器与追剧”重新接线。</p></div><div class="setting-block"><h2><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>本地文件保留时间</h2><p class="config-state" data-check="retention"></p><form id="retention-form" class="retention-form"><label for="days">下载完成后保留</label><div><input id="days" type="number" min="0" max="3650" value="7" required><span>天</span><button>保存</button></div></form><p class="muted">默认 7 天，0 为关闭。仅清理已上传、校验并发布成功的本地下载、对应做种任务和剧集导入副本，保留云端影片。未完成或上传失败的任务会保留。</p><p class="muted">清理后停止该种子的做种；若站点要求更长做种时间，请相应增加天数。已归档集数停止监控，后续新集继续追更。</p><p id="cleanup-state" class="muted"></p></div>
-<div class="setting-block"><h2><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>高级管理</h2><p class="muted">下载到电脑或手机：云端影片在 OpenList 选中文件后下载，也可用阿里云盘客户端；Emby 片库对应同一份云端文件；<span id="emby-download-policy">当前影院禁用 Emby 下载接口，请用 OpenList 或阿里云盘取回原文件。</span>VPS 本地文件通过 SFTP 下载，路径见使用说明。</p><div class="advanced-links"><a href="/openlist/" target="_blank" rel="noopener noreferrer">OpenList</a><a href="/qb/" target="_blank" rel="noopener noreferrer">qBittorrent</a><a href="/sonarr/" target="_blank" rel="noopener noreferrer">Sonarr</a><a href="/" >返回电影墙<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div></div></div></div></section>
+<div class="setting-block"><h2><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>高级管理</h2><p class="muted">下载到电脑或手机：云端影片在 OpenList 选中文件后下载，也可用阿里云盘客户端；Emby 片库对应同一份云端文件；<span id="emby-download-policy">当前影院禁用 Emby 下载接口，请用 OpenList 或阿里云盘取回原文件。</span>VPS 本地文件通过 SFTP 下载，路径见使用说明。</p><div class="advanced-links"><a href="/openlist/" target="_blank" rel="noopener noreferrer">OpenList</a><a href="/qb/" target="_blank" rel="noopener noreferrer">qBittorrent</a><a href="/sonarr/" target="_blank" rel="noopener noreferrer">Sonarr</a><a href="/" >返回电影墙<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div></div></div></div></details></section>
 </div>
 <div id="notice" role="status" aria-live="polite" hidden><span id="notice-text"></span><div class="notice-actions"><button id="notice-action" type="button" hidden></button><button id="dismiss-notice" aria-label="关闭提示" type="button">关闭</button></div></div>
 </main>

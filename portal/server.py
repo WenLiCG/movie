@@ -1,6 +1,6 @@
 """Administrator-only cinema UI; service credentials never leave the server."""
 import collections
-from contextlib import closing
+from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import html
@@ -25,6 +25,7 @@ from configure import UPLOADER_CONNECTIONS, emby_address, private_write, write_r
 from integration import APIError, Client, connect_services, read_api_key, emby_defaults, activate_cloud_library
 from portal.metadata import metadata, resource_id
 from portal.playback import playback_records
+from portal import onboarding
 from portal.versions import NOT_GROUPS, details, rule, matches, validate_profile, release_series_title, provider_id, matching_series
 from archive import SUBTITLES, archived_counts, archived_keys, watch_lock, read_requests, save_requests, apply_scope, space_required, create_actions, task_actions, delete_target, torrent_instance, video, TaskScopeChanged, episodes_with_monitoring, cloud_mount
 
@@ -200,6 +201,15 @@ class App:
         text(body.get("password"), 1024)
         password = body["password"]
         sid = secrets.token_urlsafe(32)
+        with self.login_slot(username, peer) as now:
+            session = self.emby_session(username, password, now)
+            with self.lock:
+                self.sessions[sid] = session
+        self.initialize_library(session)
+        return sid, session
+
+    @contextmanager
+    def login_slot(self, username, peer, require_portal=True):
         with self.lock:
             now = time.time()
             for key in list(self.attempts):
@@ -217,28 +227,66 @@ class App:
                 self.attempts.pop(next(iter(self.attempts)))
             attempts.append(now);self.login_total.append(now)
             self.sessions = {k: v for k, v in self.sessions.items() if v["expires"] > now}
-            if len(self.sessions) + self.pending_logins >= 32:
+            if require_portal and len(self.sessions) + self.pending_logins >= 32:
                 raise ValueError("会话数量已满，请注销其他会话。")
             self.pending_logins += 1
-        session = None
         try:
-            session = self.emby_session(username, password, now)
+            yield now
         finally:
             with self.lock:
                 self.pending_logins -= 1
-                if session is not None:
-                    self.sessions[sid] = session
+
+    def initialize_library(self, session):
         if not self.worker:
             try:
                 self.metadata_defaults(session, only_once=True)
             except (ValueError, OSError):
                 pass  # The settings check exposes incomplete initialization without blocking login.
-        return sid, session
+
+    def web_login(self, body, headers, query, peer, previous_sid):
+        """Let Emby authenticate its own browser. Grant a portal cookie only from its reply."""
+        username = text(body.get("Username") or body.get("username"))
+        client = self.client("emby")
+        client.timeout = 15
+        client_headers = []
+        metadata = {}
+        for name in ("X-Emby-Authorization", "X-Emby-Client", "X-Emby-Device-Name",
+                     "X-Emby-Device-Id", "X-Emby-Device", "X-Emby-Client-Version", "X-Emby-Language"):
+            value = headers.get(name)
+            if value:
+                if len(value) > 4096 or any(ord(c) < 32 or ord(c) > 126 for c in value):
+                    raise ValueError("请求中的客户端信息无效。")
+                client_headers.append((name, value))
+            if name.lower() in query:
+                metadata[name] = query[name.lower()][0]
+        client.opener.addheaders = client_headers
+        with self.login_slot(username, peer, require_portal=False) as now:
+            path = "/Users/AuthenticateByName"
+            result = client.json("POST", path + ("?" + urlencode(metadata) if metadata else ""), body)
+            user = result.get("User") or {}
+            if not result.get("AccessToken") or not user.get("Id"):
+                raise ValueError("Emby 未返回有效的用户会话。")
+            session = None
+            sid = None
+            policy = user.get("Policy") or {}
+            if policy.get("IsAdministrator") is True and not policy.get("IsDisabled"):
+                session = self.portal_session(result, user.get("Name") or username, now)
+                sid = secrets.token_urlsafe(32)
+            with self.lock:
+                self.sessions.pop(previous_sid, None)
+                if session is not None and len(self.sessions) < 32:
+                    self.sessions[sid] = session
+                else:
+                    session = sid = None
+        if session is not None:
+            self.initialize_library(session)
+        return result, sid
 
     def emby_session(self, username, password, now):
         client = self.client("emby")
         client.timeout = 15
-        client.opener.addheaders = [("X-Emby-Authorization", 'Emby Client="Cinema", Device="Web", DeviceId="cinema-discover", Version="1"')]
+        device = secrets.token_hex(16)
+        client.opener.addheaders = [("X-Emby-Authorization", f'Emby Client="Cinema", Device="Web", DeviceId="{device}", Version="1"')]
         try:
             result = client.json("POST", "/Users/AuthenticateByName", {"Username": username, "Pw": password})
         except APIError as error:
@@ -260,7 +308,11 @@ class App:
                 except (ValueError, OSError):
                     pass
             raise ValueError("请使用 Emby 管理员账号登录。")
-        return {"token": result["AccessToken"], "user": user["Id"], "expires": now + 8 * 3600,
+        return self.portal_session(result, username, now)
+
+    @staticmethod
+    def portal_session(result, username, now):
+        return {"token": result["AccessToken"], "user": result["User"]["Id"], "expires": now + 8 * 3600,
                 "username": username, "csrf": secrets.token_urlsafe(24), "results": {}}
 
     def authenticate(self, sid):
@@ -1615,8 +1667,29 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.handle_request()
 
+    def redirect(self, location):
+        try:
+            self.send_response(302)
+            self.send_header('Location', location)
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            return
+
     def do_POST(self):
         self.handle_request()
+
+    def login_peer(self):
+        peer = self.client_address[0]
+        forwarded = self.headers.get('X-Forwarded-For', '').rsplit(',', 1)[-1].strip()
+        if forwarded:
+            try:
+                if ipaddress.ip_address(peer).is_loopback or peer in socket.gethostbyname_ex('gateway')[2]:
+                    return str(ipaddress.ip_address(forwarded))
+            except (ValueError, OSError):
+                pass
+        return peer
 
     def handle_request(self):
         app = self.server.app
@@ -1639,27 +1712,45 @@ class Handler(BaseHTTPRequestHandler):
                 parsed = urlsplit(origin)
                 if parsed.netloc != self.headers.get("Host") or parsed.scheme not in {"http", "https"}:
                     return self.reply({"error": "请求来源无效，请刷新页面。"}, 403)
-                if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
-                    raise ValueError("请求格式无效。")
+                content_type = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
                 size = int(self.headers.get("Content-Length", 0))
                 if not 0 < size <= 16384:
                     raise ValueError("请求大小无效。")
-                body = json.loads(self.rfile.read(size))
+                raw = self.rfile.read(size)
+                if content_type == "application/json":
+                    body = json.loads(raw)
+                elif path == "/api/emby-web-login" and content_type == "application/x-www-form-urlencoded":
+                    form = parse_qs(raw.decode("utf-8"), keep_blank_values=True, max_num_fields=16)
+                    body = {k: v[0] for k, v in form.items() if len(v) == 1}
+                else:
+                    raise ValueError("请求格式无效。")
                 if not isinstance(body, dict):
                     raise ValueError("请求格式无效。")
-            if path == "/api/login" and self.command == "POST":
-                peer = self.client_address[0]
-                forwarded = self.headers.get('X-Forwarded-For', '').rsplit(',', 1)[-1].strip()
-                if forwarded:
-                    try:
-                        trusted = ipaddress.ip_address(peer).is_loopback or peer in socket.gethostbyname_ex('gateway')[2]
-                        if trusted:
-                            peer = str(ipaddress.ip_address(forwarded))
-                    except (ValueError, OSError):
-                        pass
-                sid, session = app.login(body, peer)
-                return self.reply({"csrf": session["csrf"], "username": session["username"]}, cookie="cinema=" + sid)
             sid = session_cookie(self.headers.get("Cookie", ""))
+            if self.command == "GET" and path in {"/api/landing", "/api/first-run"}:
+                pending = not app.worker and onboarding.claim_pending(app)
+                if path == "/api/landing":
+                    return self.redirect("/discover/" if pending else "/web/index.html")
+                return self.reply({"pending": pending})
+            if path == "/api/emby-web-login" and self.command == "POST" and not app.worker:
+                query = {k.lower(): v for k, v in parse_qs(url.query, max_num_fields=32).items()}
+                try:
+                    result, new_sid = app.web_login(body, self.headers, query, self.login_peer(), sid)
+                except APIError as error:
+                    return self.reply({"error": "Emby 登录失败。"}, error.status)
+                cookie = "cinema=" + new_sid if new_sid else "cinema=; Max-Age=0"
+                return self.reply(result, cookie=cookie)
+            if path in {"/api/first-run", "/api/login"} and self.command == "POST":
+                if path == "/api/first-run":
+                    with app.mutation:
+                        if app.worker or not onboarding.claim_pending(app):
+                            return self.reply({"error": "首次设置已关闭，请使用现有管理员账号登录。"}, 409)
+                        try:
+                            onboarding.claim_owner(app, body)
+                        except PermissionError:
+                            return self.reply({"error": "设置码无效，请使用安装器提供的首次设置链接。"}, 403)
+                sid, session = app.login(body, self.login_peer())
+                return self.reply({"csrf": session["csrf"], "username": session["username"]}, cookie="cinema=" + sid)
             if path == "/api/logout" and self.command == "POST":
                 # Logout must work while Emby is down, so it skips the remote admin check.
                 if not app.logout(sid, self.headers.get("X-CSRF-Token", "")):
@@ -1678,6 +1769,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(app.metrics.read())
                 if path == "/api/status":
                     return self.reply(app.status())
+                if path == "/api/onboarding" and not app.worker:
+                    return self.reply(onboarding.state(app))
                 if path == "/api/search":
                     return self.reply(app.search(session, query.get("q", [""])[0], query.get("kind", ["movie"])[0]))
                 if path == '/api/recommendations':
@@ -1710,6 +1803,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(app.playbacks(session))
             else:
                 with app.mutation:
+                    if not app.worker and path == "/api/onboarding-account":
+                        result = onboarding.account(app, session, body)
+                        if result.get("reauthenticate"):
+                            return self.reply(result, cookie="cinema=; Max-Age=0")
+                        return self.reply(result)
+                    if not app.worker and path == "/api/onboarding-cloud":
+                        return self.reply(onboarding.cloud(app, session, body))
+                    if not app.worker and path == "/api/onboarding-indexer":
+                        return self.reply(onboarding.indexers(app))
                     if path == "/api/settings":
                         days = integer(body.get("retention_days"), 0, 3650)
                         with watch_lock(app.data):
@@ -1752,15 +1854,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({'error':'Emby 暂时无法验证会话，请稍后重试。'}, 503)
         except PermissionError:
             if path == '/api/admin-check':
-                try:
-                    self.send_response(302)
-                    self.send_header('Location', '/discover/')
-                    self.send_header('Cache-Control', 'no-store')
-                    self.send_header('Content-Length','0')
-                    self.end_headers()
-                except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
-                    pass
-                return
+                return self.redirect('/discover/')
             self.reply({"error": "会话已失效，请使用 Emby 管理员账号登录。"}, 401)
         except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as error:
             # Never echo upstream payloads: they may embed tokens or signed URLs.
@@ -1781,4 +1875,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     server = CinemaServer(("0.0.0.0", 8097), Handler)
     server.app = App()
+    if not server.app.worker:
+        from portal.native_auth import start_native_auth
+        start_native_auth(server.app)
     server.serve_forever()
