@@ -18,6 +18,8 @@ class ClaimEmby:
         self.other_admin = False
         self.fail_password = False
         self.writes = 0
+        self.config = {'MetadataCountryCode': 'CN', 'PreferredMetadataLanguage': 'zh-CN', 'EnableRemoteAccess': False}
+        self.country_writes = []
 
     @contextlib.contextmanager
     def login(self, app, name, password):
@@ -27,6 +29,10 @@ class ClaimEmby:
 
     def json(self, method, path, body=None):
         if method == 'GET':
+            if path == '/Localization/Countries':
+                return [{'TwoLetterISORegionName': code} for code in ('CN', 'JP', 'US', '029')]
+            if path == '/System/Configuration':
+                return self.config.copy()
             me = {'Id': 'owner', 'Name': self.name, 'Policy': {'IsAdministrator': True}}
             return ([me, {'Id':'someone','Name':'viewer','Policy':{'IsAdministrator':self.other_admin}}]
                     if path == '/Users' else me)
@@ -39,6 +45,12 @@ class ClaimEmby:
             self.password = body['NewPw']
         else:
             raise AssertionError('unexpected user mutation')
+
+    def request(self, method, path, body):
+        if (method, path) != ('POST', '/System/Configuration'):
+            raise AssertionError('unexpected system mutation')
+        self.country_writes.append(body)
+        self.config = body.copy()
 
 
 class OnboardingTests(unittest.TestCase):
@@ -92,6 +104,53 @@ class OnboardingTests(unittest.TestCase):
             onboarding.claim_owner(self.app,payload)
         self.assertEqual(onboarding.owner_record(self.app),{'user_id':'owner'})
 
+    def test_country_write_must_be_confirmed_and_bound_retry_preserves_other_settings(self):
+        emby, payload = self.fresh_claim()
+        expected = {**emby.config, 'MetadataCountryCode': 'JP'}
+        with patch.object(onboarding, 'emby_admin', emby.login):
+            with patch.object(emby, 'request') as failed:
+                with self.assertRaisesRegex(ValueError, '尚未确认'):
+                    onboarding.claim_owner(self.app, {**payload, 'metadata_country': 'JP'})
+                failed.assert_called_once_with('POST', '/System/Configuration', expected)
+            self.assertTrue(onboarding.claim_pending(self.app))
+            self.assertEqual(onboarding.owner_record(self.app)['metadata_country'], 'JP')
+            with self.assertRaisesRegex(ValueError, '首次提交'):
+                onboarding.claim_owner(self.app, {**payload, 'metadata_country': 'US'})
+            onboarding.claim_owner(self.app, payload)
+        self.assertEqual(emby.country_writes, [expected])
+        self.assertEqual(emby.config, expected)
+        self.assertFalse(onboarding.claim_pending(self.app))
+
+    def test_legacy_binding_can_resume_with_default_country(self):
+        emby, payload = self.fresh_claim()
+        emby.config['MetadataCountryCode'] = 'US'
+        with patch.object(onboarding, 'emby_admin', emby.login):
+            emby.fail_password = True
+            with self.assertRaises(OSError):
+                onboarding.claim_owner(self.app, payload)
+            record = onboarding.owner_record(self.app)
+            del record['metadata_country']  # Records written before the country selector.
+            onboarding.private_write(self.app.state/'onboarding-account.json', json.dumps(record))
+            emby.fail_password = False
+            onboarding.claim_owner(self.app, payload)
+        self.assertEqual(emby.config['MetadataCountryCode'], 'CN')
+        self.assertFalse(onboarding.claim_pending(self.app))
+
+    def test_numeric_region_keeps_its_leading_zero(self):
+        emby, payload = self.fresh_claim()
+        with patch.object(onboarding, 'emby_admin', emby.login):
+            onboarding.claim_owner(self.app, {**payload, 'metadata_country': '029'})
+        self.assertEqual(emby.config['MetadataCountryCode'], '029')
+
+    def test_invalid_and_unsupported_countries_leave_owner_and_config_untouched(self):
+        emby, payload = self.fresh_claim()
+        with patch.object(onboarding, 'emby_admin', emby.login):
+            for country in ('ZZ', 'FR', ['JP'], None):
+                with self.subTest(country=country), self.assertRaisesRegex(ValueError, '国家或地区'):
+                    onboarding.claim_owner(self.app, {**payload, 'metadata_country': country})
+        self.assertEqual((emby.writes, emby.country_writes), (0, []))
+        self.assertEqual(onboarding.owner_record(self.app)['phase'], 'ready')
+
     def test_no_claim_for_legacy_completed_or_already_owned_site(self):
         emby, payload = self.fresh_claim()
         with patch.object(onboarding,'emby_admin',emby.login):
@@ -111,6 +170,7 @@ class OnboardingTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 onboarding.claim_owner(self.app,payload)
         self.assertEqual(emby.writes,0)
+        self.assertEqual(emby.country_writes, [])
 
     def test_completed_legacy_install_needs_no_writes_or_extra_first_step(self):
         self.app.config.return_value = dict.fromkeys(UPLOADER_CONNECTIONS, 'configured')

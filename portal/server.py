@@ -1731,6 +1731,12 @@ class Handler(BaseHTTPRequestHandler):
                 pending = not app.worker and onboarding.claim_pending(app)
                 if path == "/api/landing":
                     return self.redirect("/discover/" if pending else "/web/index.html")
+                if pending:
+                    info = {"pending": True, "countries": onboarding.METADATA_COUNTRIES}
+                    record = onboarding.owner_record(app)
+                    if record.get("phase") == "binding" and record.get("metadata_country") in info["countries"]:
+                        info["metadata_country"] = record["metadata_country"]
+                    return self.reply(info)
                 return self.reply({"pending": pending})
             if path == "/api/emby-web-login" and self.command == "POST" and not app.worker:
                 query = {k.lower(): v for k, v in parse_qs(url.query, max_num_fields=32).items()}

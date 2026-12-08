@@ -207,7 +207,7 @@ progress::-moz-progress-bar{background:var(--accent)}
 .setting-block .section-heading{margin-bottom:16px;gap:12px}
 .setting-block .section-heading h2{margin-bottom:0}
 .setting-block .section-heading .button{padding:8px 12px;font-size:12px}
-.setting-block input[type=password],.setting-block input[type=text],#openlist-user,#qb-user,.login input{width:100%;margin:8px 0 16px}
+.setting-block input[type=password],.setting-block input[type=text],#openlist-user,#qb-user,.login input,.login select{width:100%;margin:8px 0 16px}
 .setting-block label{margin-top:12px;font-size:13px;font-weight:600}
 #mount-form{margin-bottom:24px;padding-bottom:24px;border-bottom:1px solid var(--line)}
 #mount-form h3,#cloud-form h3{margin:0 0 8px;font-size:16px}

@@ -12,6 +12,17 @@ from configure import UPLOADER_CONNECTIONS, private_write, write_relay_token
 from integration import APIError
 
 
+# Region codes from /Localization/Countries on the pinned Emby 4.10.2 server.
+# The first-run form is public. Submission rechecks the selection in an authenticated session.
+METADATA_COUNTRIES = (
+    '001 029 419 AD AE AF AL AM AR AT AU AZ BA BD BE BG BH BN BO BR BT BW BY BZ CA CD CH CI CL CM CN CO CR CU CZ '
+    'DE DJ DK DO DZ EC EE EG ER ES ET FI FO FR GB GE GL GR GT HK HN HR HT HU ID IE IL IN IQ IR IS IT '
+    'JM JO JP KE KG KH KR KW KZ LA LB LI LK LT LU LV LY MA MC MD ME MK ML MM MN MO MT MV MX MY NG NI '
+    'NL NO NP NZ OM PA PE PH PK PL PR PT PY QA RE RO RS RU RW SA SE SG SI SK SN SO SV SY TH TJ TM TN '
+    'TR TT TW UA US UY UZ VE VN YE ZA ZW'
+).split()
+
+
 def account_values(username, password):
     if (not isinstance(username, str) or not 1 <= len(username) <= 64 or username != username.strip()
             or any(not c.isprintable() or c in '/\\' for c in username)):
@@ -96,6 +107,9 @@ def claim_owner(app, body):
                 or not secrets.compare_digest(token, record['token'])):
             raise PermissionError('设置链接无效或已使用。')
         name, password = account_values(body.get('username'), body.get('password'))
+        country = body.get('metadata_country', record.get('metadata_country', 'CN'))
+        if country not in METADATA_COUNTRIES:
+            raise ValueError('请选择有效的影片资料国家或地区。')
         old_name, old_password, uid = record['username'], record['password'], record['user_id']
         if name.casefold() == old_name.casefold() or password == old_password:
             raise ValueError('请选择自己的管理员账号和密码。')
@@ -103,6 +117,8 @@ def claim_owner(app, body):
         resuming = record['phase'] == 'binding'
         if resuming and not secrets.compare_digest(record['binding'], binding):
             raise ValueError('请使用首次提交的用户名和密码继续设置。')
+        if resuming and country != record.get('metadata_country', country):
+            raise ValueError('请使用首次提交的影片资料国家或地区继续设置。')
         with ExitStack() as stack:
             # A crash can leave Emby before rename, between the two native writes, or after both.
             # An unbound link is only allowed to authenticate the generated identity, never an existing user.
@@ -125,17 +141,29 @@ def claim_owner(app, body):
                 raise ValueError('影院已有其他管理员，首次设置已停止。')
             if any(u['Id'] != uid and u['Name'].casefold() == name.casefold() for u in users):
                 raise ValueError('同名用户已存在，请选择其他用户名。')
-            if not resuming:
-                record.update(phase='binding', binding=binding)
+            countries = client.json('GET', '/Localization/Countries')
+            if not isinstance(countries, list) or not any(
+                    isinstance(row, dict) and row.get('TwoLetterISORegionName') == country for row in countries):
+                raise ValueError('Emby 不支持所选的影片资料国家或地区。')
+            if not resuming or 'metadata_country' not in record:
+                record.update(phase='binding', binding=binding, metadata_country=country)
                 private_write(app.state / 'onboarding-account.json', json.dumps(record))
             path = '/Users/' + uid
             if login != name:
                 client.json('POST', path, {**client.json('GET', path), 'Name': name})
             if secret != password:
                 client.json('POST', path + '/Password', {'Id': uid, 'NewPw': password, 'ResetPassword': False})
-        with emby_admin(app, name, password) as (_, user):
+        with emby_admin(app, name, password) as (client, user):
             if user['Id'] != uid:
                 raise ValueError('Emby 未确认新管理员。')
+            config = client.json('GET', '/System/Configuration')
+            if not isinstance(config, dict) or not config:
+                raise ValueError('无法读取 Emby 服务器配置，请重试。')
+            if config.get('MetadataCountryCode') != country:
+                client.request('POST', '/System/Configuration', {**config, 'MetadataCountryCode': country})
+                saved = client.json('GET', '/System/Configuration')
+                if not isinstance(saved, dict) or saved.get('MetadataCountryCode') != country:
+                    raise ValueError('Emby 尚未确认影片资料国家或地区，请重试。')
         # One atomic replacement both records ownership and removes the link and temporary Emby credentials.
         mark_account(app, uid)
 

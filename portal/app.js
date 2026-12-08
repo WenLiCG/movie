@@ -209,6 +209,17 @@ async function checkFirstRun() {
     firstRunToken = '';
     return false;
   }
+  const regionNames = Intl.DisplayNames && new Intl.DisplayNames(['zh-CN'], {type:'region'});
+  const selected = info.metadata_country || 'CN';
+  const options = (info.countries || ['CN']).map(code =>
+    new Option(regionNames ? regionNames.of(code) : code, code, code === selected, code === selected));
+  options.sort((a, b) => a.text.localeCompare(b.text, 'zh-CN'));
+  const country = $('first-run-country');
+  country.replaceChildren(...options);
+  country.disabled = Boolean(info.metadata_country);
+  $('first-run-country-help').textContent = country.disabled
+    ? '继续上次设置时，沿用已提交的影片资料地区。'
+    : '电影和电视剧共用这个默认地区。资料语言默认为简体中文。';
   $('first-run-retry').hidden = $('login').hidden = true;
   $('first-run-code-field').hidden = $('first-run-code').disabled = Boolean(firstRunToken);
   $('first-run').hidden = false;
@@ -254,7 +265,7 @@ $('first-run-form').onsubmit = async event => {
   feedback.className = 'muted';
   feedback.textContent = '正在创建管理员并验证各服务，请保持此页打开…';
   try {
-    const result = await api('first-run', {token, username:name, password});
+    const result = await api('first-run', {token, username:name, password, metadata_country:$('first-run-country').value});
     firstRunToken = '';
     $('first-run-form').reset();
     $('first-run').hidden = true;
@@ -272,7 +283,7 @@ $('first-run-form').onsubmit = async event => {
     } else {
       feedback.className = 'login-error';
       feedback.textContent = error.status === 400
-        ? '账号创建未完成，请核对用户名和密码后重试。'
+        ? '首次设置未完成，请核对用户名、密码和影片资料地区后重试。'
         : '暂时无法确认创建结果。请稍后重试，或重新打开安装器的设置链接查看状态。';
     }
   } finally { button.disabled = false; }
