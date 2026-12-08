@@ -30,7 +30,7 @@ def initialize_emby(app, root, name, password, *, hide=False):
     if wizard == 'false':
         c = app.client('emby')
         c.opener.addheaders = [('X-Emby-Authorization', 'Emby Client="CinemaSetup", Device="Debian", DeviceId="cinema-startup", Version="1"')]
-        c.request('POST', '/Startup/Configuration', form={'UICulture': 'zh-CN', 'PreferredMetadataLanguage': 'zh', 'MetadataCountryCode': 'CN'})
+        c.request('POST', '/Startup/Configuration', form={'UICulture': 'zh-CN'})
         c.request('POST', '/Startup/User', form={'Name': name, 'Password': password})
         c.request('POST', '/Startup/Complete')
     with emby_admin(app, name, password) as (c, user):

@@ -14,6 +14,7 @@ class Emby:
     def __init__(self):
         self.calls = []
         self.libraries = []
+        self.config = {'MetadataCountryCode': 'US', 'EnableRemoteAccess': False, 'SortRemoveWords': ['the']}
         self.options = dict(PreferredMetadataLanguage='en', MetadataCountryCode='US',
                             EnableRealtimeMonitor=False, SaveLocalMetadata=True, MetadataSavers=['Nfo'],
                             SaveLocalThumbnailSets=True, DownloadImagesInAdvance=False,
@@ -34,12 +35,16 @@ class Emby:
         self.calls.append((method, path, body))
         if path == '/Library/VirtualFolders/Query':
             return {'Items': copy.deepcopy(self.libraries)}
+        if path == '/System/Configuration':
+            return copy.deepcopy(self.config)
         return {'DefaultLibraryOptions': copy.deepcopy(self.options), 'TypeOptions': copy.deepcopy(self.types),
                 'SubtitleFetchers': [{'Name': 'Open Subtitles', 'DefaultEnabled': True}]}
 
     def request(self, method, path, body=None):
         self.calls.append((method, path, copy.deepcopy(body)))
-        if path == '/Library/VirtualFolders':
+        if path == '/System/Configuration':
+            self.config = copy.deepcopy(body)
+        elif path == '/Library/VirtualFolders':
             self.libraries.append({'Name': body['Name'], 'CollectionType': body['CollectionType'],
                                    'Locations': body['Paths'], 'LibraryOptions': copy.deepcopy(body['LibraryOptions']),
                                    'ItemId': str(len(self.libraries)+1)})
@@ -93,7 +98,11 @@ class DefaultsTests(unittest.TestCase):
 
     def test_4102_creates_libraries_without_optional_metadata_fields(self):
         api = Emby4102()
+        expected_config = {**api.config, 'PreferredMetadataLanguage': 'zh-CN', 'MetadataCountryCode': 'CN'}
         emby_defaults(api)
+        self.assertEqual(api.config, expected_config)
+        self.assertEqual([path for method, path, _ in api.calls if method == 'POST'][:3],
+                         ['/System/Configuration', '/Library/VirtualFolders', '/Library/VirtualFolders'])
         self.assertEqual([lib['Name'] for lib in api.libraries], ['电影', '电视剧'])
         self.assertEqual([lib['CollectionType'] for lib in api.libraries], ['movies', 'tvshows'])
         submissions = [body['LibraryOptions'] for method, path, body in api.calls
@@ -121,32 +130,41 @@ class DefaultsTests(unittest.TestCase):
                     self.assertEqual(item['ImageFetchers'][0], 'TheMovieDb')
         self.assertEqual(sum(path.startswith('/Items/') for _, path, _ in api.calls), 2)
 
-    def test_optional_metadata_fields_are_independent_after_merging(self):
-        for present, initial, expected, absent in (
-            ('PreferredMetadataLanguage', 'en', 'zh', 'MetadataCountryCode'),
-            ('MetadataCountryCode', 'US', 'CN', 'PreferredMetadataLanguage'),
+    def test_empty_server_keeps_explicit_locale_preferences(self):
+        for language, country, expected in (
+            ('ja', 'US', ('ja', 'US')), ('ja', '', ('ja', 'CN')), ('', 'FR', ('zh-CN', 'FR')),
         ):
-            for source in ('default', 'existing'):
-                with self.subTest(present=present, source=source):
-                    api = Emby4102()
-                    if source == 'default':
-                        for schema in api.schemas.values():
-                            schema['DefaultLibraryOptions'][present] = initial
-                    else:
-                        api.libraries = [
-                            {'Name': '电影', 'CollectionType': 'movies',
-                             'Locations': ['/library/aliyun/Movies'], 'ItemId': '1',
-                             'LibraryOptions': {present: initial, 'CustomOption': 'manual'}}
-                        ]
-                    emby_defaults(api)
-                    self.assertEqual(api.libraries[0]['LibraryOptions'][present], expected)
-                    for library in api.libraries:
-                        self.assertNotIn(absent, library['LibraryOptions'])
-                    if source == 'existing':
-                        self.assertEqual(api.libraries[0]['LibraryOptions']['CustomOption'], 'manual')
-                        self.assertNotIn(present, api.libraries[1]['LibraryOptions'])
-                    else:
-                        self.assertEqual(api.libraries[1]['LibraryOptions'][present], expected)
+            with self.subTest(language=language, country=country):
+                api = Emby4102()
+                api.config.update(PreferredMetadataLanguage=language, MetadataCountryCode=country)
+                emby_defaults(api)
+                self.assertEqual((api.config['PreferredMetadataLanguage'], api.config['MetadataCountryCode']), expected)
+                writes = [p for m, p, _ in api.calls if m == 'POST' and p == '/System/Configuration']
+                self.assertEqual(len(writes), int((language, country) != expected))
+
+    def test_existing_library_keeps_explicit_locale_and_other_libraries_inherit(self):
+        for explicit in ({'PreferredMetadataLanguage': 'en'}, {'MetadataCountryCode': 'US'},
+                         {'PreferredMetadataLanguage': 'ja', 'MetadataCountryCode': 'JP'}):
+            with self.subTest(explicit=explicit):
+                api = Emby()
+                api.libraries = [{'Name': '电影', 'CollectionType': 'movies', 'ItemId': '1',
+                                  'Locations': ['/library/aliyun/Movies'], 'LibraryOptions': explicit}]
+                emby_defaults(api)
+                self.assertFalse(any(path == '/System/Configuration' for _, path, _ in api.calls))
+                for key in ('PreferredMetadataLanguage', 'MetadataCountryCode'):
+                    self.assertEqual(api.libraries[0]['LibraryOptions'].get(key), explicit.get(key))
+                    self.assertNotIn(key, api.libraries[1]['LibraryOptions'])
+
+    def test_unsaved_server_locale_stops_before_creating_libraries_and_can_retry(self):
+        api = Emby4102()
+        with patch.object(api, 'request') as ignore_writes:
+            with self.assertRaisesRegex(ValueError, '尚未确认影片资料语言和地区'):
+                emby_defaults(api)
+            self.assertEqual([c.args[1] for c in ignore_writes.call_args_list], ['/System/Configuration'])
+        emby_defaults(api)
+        emby_defaults(api)
+        self.assertEqual(len(api.libraries), 2)
+        self.assertEqual(sum(m == 'POST' and p == '/System/Configuration' for m, p, _ in api.calls), 1)
 
     def test_4102_missing_required_fields_fail_before_any_post(self):
         for kind in ('movies', 'tvshows'):
@@ -207,6 +225,7 @@ class DefaultsTests(unittest.TestCase):
 
     def test_pending_library_readback_keeps_first_login_available(self):
         api = Emby4102()
+        api.config.update(PreferredMetadataLanguage='zh-CN', MetadataCountryCode='CN')
         auth = Mock()
         auth.json.return_value = {'AccessToken': 'token', 'User': {'Id': '1', 'Policy': {'IsAdministrator': True}}}
         with tempfile.TemporaryDirectory() as temp:
@@ -236,8 +255,8 @@ class DefaultsTests(unittest.TestCase):
         self.assertEqual([lib['Locations'] for lib in api.libraries], [['/library/aliyun/Movies'], ['/library/aliyun/TV']])
         for lib in api.libraries:
             options = lib['LibraryOptions']
-            self.assertEqual(options['PreferredMetadataLanguage'], 'zh')
-            self.assertEqual(options['MetadataCountryCode'], 'CN')
+            self.assertNotIn('PreferredMetadataLanguage', options)
+            self.assertNotIn('MetadataCountryCode', options)
             self.assertEqual(options['TypeOptions'][0]['MetadataFetchers'], ['TheMovieDb', 'TheTVDB'])
             self.assertEqual(options['TypeOptions'][0]['ImageFetchers'], ['TheMovieDb'])
             self.assertFalse(options['SaveLocalMetadata'])
@@ -252,7 +271,8 @@ class DefaultsTests(unittest.TestCase):
         self.assertEqual(len(refreshes), 2)
         self.assertTrue(all('ReplaceAllMetadata=false&ReplaceAllImages=false' in path for path in refreshes))
         # Native item titles, provider IDs, watch history and posters are never written.
-        self.assertTrue(all(path.startswith(('/Library/', '/Libraries/', '/Items/')) for _, path, _ in api.calls))
+        self.assertTrue(all(path == '/System/Configuration' or path.startswith(('/Library/', '/Libraries/', '/Items/'))
+                            for _, path, _ in api.calls))
 
     def test_reapplying_preserves_names_paths_and_unrelated_options(self):
         api = Emby()
