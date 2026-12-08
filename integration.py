@@ -124,8 +124,10 @@ def verify_emby_accounts(username, password):
 def emby_defaults(client, mounts=()):
     """Apply the cloud-library preset without replacing existing item metadata."""
     libraries = client.json('GET', '/Library/VirtualFolders/Query')['Items']
+    if not isinstance(libraries, list):
+        raise ValueError('无法核实 Emby 已有媒体库，停止应用推荐设置。')
     plans = []
-    optional_defaults = dict(PreferredMetadataLanguage='zh', MetadataCountryCode='CN')
+    locale_fields = ('PreferredMetadataLanguage', 'MetadataCountryCode')
     defaults = dict(EnableRealtimeMonitor=True, SaveLocalMetadata=False, MetadataSavers=[],
                     SaveLocalThumbnailSets=False, DownloadImagesInAdvance=True,
                     EnableChapterImageExtraction=False, ExtractChapterImagesDuringLibraryScan=False,
@@ -144,11 +146,13 @@ def emby_defaults(client, mounts=()):
             raise ValueError('同名媒体库使用了其他目录，请先在 Emby 检查。')
         schema = client.json('GET', '/Libraries/AvailableOptions?LibraryContentType=' + kind + '&IsNewLibrary=false')
         options = copy.deepcopy(schema['DefaultLibraryOptions'])
+        # Unset library fields inherit the server locale. Keep explicit per-library overrides.
+        for key in locale_fields:
+            options.pop(key, None)
         options.update(copy.deepcopy(existing['LibraryOptions']) if existing else {})
         if not defaults.keys() <= options.keys():
             raise ValueError('Emby 媒体库字段与核查版本不符，停止应用推荐设置。')
         options.update(copy.deepcopy(defaults))
-        options.update({key: value for key, value in optional_defaults.items() if key in options})
         if not options.get('SubtitleDownloadLanguages'):
             if not subtitle_defaults.keys() <= options.keys():
                 raise ValueError('Emby 字幕字段与核查版本不符，停止应用推荐设置。')
@@ -169,6 +173,20 @@ def emby_defaults(client, mounts=()):
             target['ImageOptions'] = copy.deepcopy(item['DefaultImageOptions'])
         options['TypeOptions'] = list(types.values())
         plans.append((existing, name, kind, path, options))
+    if not libraries:
+        config = client.json('GET', '/System/Configuration')
+        if not isinstance(config, dict) or not config:
+            raise ValueError('无法读取 Emby 服务器配置，停止初始化媒体库。')
+        language = config.get('PreferredMetadataLanguage')
+        country = config.get('MetadataCountryCode')
+        # A fresh Emby 4.10.2 server has no language and uses US as its initial country.
+        locale = dict(PreferredMetadataLanguage=language or 'zh-CN',
+                      MetadataCountryCode='CN' if not country or (not language and country == 'US') else country)
+        if any(config.get(key) != value for key, value in locale.items()):
+            client.request('POST', '/System/Configuration', {**config, **locale})
+            saved = client.json('GET', '/System/Configuration')
+            if not isinstance(saved, dict) or any(saved.get(key) != value for key, value in locale.items()):
+                raise ValueError('Emby 尚未确认影片资料语言和地区，请重新应用。')
     for existing, name, kind, path, options in plans:
         if existing:
             client.request('POST', '/Library/VirtualFolders/LibraryOptions', {'Id': existing['ItemId'], 'LibraryOptions': options})
@@ -181,7 +199,7 @@ def emby_defaults(client, mounts=()):
         if library is None:
             raise ValueError('Emby 尚未列出媒体库，请稍后重新应用。')
         expected = {key: options[key] for key in (*defaults, *subtitle_defaults, 'SubtitleFetcherOrder', 'TypeOptions')}
-        expected.update({key: options[key] for key in optional_defaults if key in options})
+        expected.update({key: options[key] for key in locale_fields if options.get(key)})
         if any(library['LibraryOptions'].get(key) != value for key, value in expected.items()):
             raise ValueError('Emby 尚未确认推荐设置，请重新应用。')
         client.request('POST', '/Items/' + library['ItemId'] + '/Refresh?Recursive=true&MetadataRefreshMode=FullRefresh&ImageRefreshMode=FullRefresh&ReplaceAllMetadata=false&ReplaceAllImages=false')
