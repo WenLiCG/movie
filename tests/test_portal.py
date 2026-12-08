@@ -230,7 +230,15 @@ class PortalTests(unittest.TestCase):
                 with patch('portal.server.onboarding.claim_pending', return_value=True), \
                         patch('portal.server.onboarding.claim_owner') as claim:
                     landing('/discover/')
-                    self.assertEqual(call('first-run')[1], {'pending': True})
+                    info = call('first-run')[1]
+                    self.assertEqual(set(info), {'pending', 'countries'})
+                    self.assertTrue(info['pending'])
+                    self.assertTrue({'CN', 'US', 'JP', '001', '029', '419'} <= set(info['countries']))
+                    self.assertEqual(info['countries'], sorted(set(info['countries'])))
+                    self.assertEqual(len(info['countries']), 143)
+                    with patch('portal.server.onboarding.owner_record', return_value={
+                            'phase': 'binding', 'metadata_country': 'JP', 'token': 'secret'}):
+                        self.assertEqual(call('first-run')[1], {**info, 'metadata_country': 'JP'})
                     body = {'token': 'example', 'username': 'admin', 'password': 'example'}
                     with self.assertRaises(HTTPError) as denied:
                         call('first-run', body, {'Origin': 'https://other.invalid'})
