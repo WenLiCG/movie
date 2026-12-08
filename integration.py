@@ -124,6 +124,8 @@ def verify_emby_accounts(username, password):
 def emby_defaults(client, mounts=()):
     """Apply the cloud-library preset without replacing existing item metadata."""
     libraries = client.json('GET', '/Library/VirtualFolders/Query')['Items']
+    if not isinstance(libraries, list):
+        raise ValueError('无法核实 Emby 已有媒体库，停止应用推荐设置。')
     plans = []
     locale_fields = ('PreferredMetadataLanguage', 'MetadataCountryCode')
     defaults = dict(EnableRealtimeMonitor=True, SaveLocalMetadata=False, MetadataSavers=[],
